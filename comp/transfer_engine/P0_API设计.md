@@ -28,7 +28,7 @@ DataFabric
 | --- | --- |
 | `DataFabric` | 顶层运行时和 composition root。显式装配 `SegmentService`、`TransferEngine`、`BufferManager`，并为后续 `MemoryEngine` 保留位置；不向外暴露一个万能 `RuntimeContext` |
 | `SegmentService` | Segment 的唯一所有者：名称解析、`SegmentID`、描述符、本地 buffer 注册关系和生命周期 |
-| `TransferEngine` | 数据搬运 facade。只负责本地内存注册、传输执行、状态和取消 |
+| `TransferEngine` | 数据搬运 facade。只负责传输执行、状态和取消；不拥有 buffer 注册关系 |
 | `Segment` | `DataFabric` 级共享资源域，不是 TE 私有对象。可包含 memory/file/disk 等 buffer 区间 |
 | `Request` | 一次声明式搬运：READ/WRITE、本地地址、目标 Segment/offset、长度 |
 | `TransferResult` | 一次传输操作的整体结果和逐任务快照 |
@@ -170,7 +170,7 @@ flowchart TB
 | `IAllocatorRegistry` | BufferManager 内部 | BufferManager | host/device/file/disk allocator 的注册、发现和生命周期 |
 | `IDeviceRegistry` | `DataFabric` 私有组件 | BufferManager、TE 内部 | CPU/NPU/NIC 设备发现和 device context 获取 |
 
-`TransferEngine::RegisterLocalMemory` 是 `ILocalBufferRegistry` 的公开薄封装；`MemoryEngine` 和 TE 看到的是同一份注册关系，但都不拥有 `SegmentService` 内部数据结构。
+`DataFabric::RegisterLocalBuffer`/`RegisterLocalMemory` 是 `ILocalBufferRegistry` 的公开入口；`MemoryEngine` 和 TE 看到的是同一份注册关系，但都不拥有 `SegmentService` 内部数据结构。
 
 #### 1.3.1 Segment 和 buffer 的归属
 
@@ -185,7 +185,9 @@ flowchart TB
 
 本地 Segment 由 `SegmentService` 创建；`BufferManager` 分配的 buffer 通过注册关系挂到本地 Segment。远端 Segment 由 `DataFabric::OpenSegment` 获取，TE 只读其中的传输描述符，MemoryEngine 只读其中的映射/访问描述符。两者看到的是同一个 Segment 的不同视图。
 
-`LocalBuffer` 会携带分配位置、资源类型、后端元数据和所属 `DataFabric` token。`BufferManager` 负责分配和释放；`SegmentService` 负责注册关系；`TransferEngine::RegisterLocalMemory` 只是面向 TE 用户的薄封装，内部更新同一个注册关系，不接管所有权。调用方必须先注销，再销毁 `LocalBuffer`。
+`LocalBuffer` 会携带分配位置、资源类型、后端元数据和所属 `DataFabric` token。`BufferManager` 负责分配和释放；`DataFabric` 通过 `SegmentService` 维护注册关系；`TransferEngine` 只读取已注册 buffer，不接管所有权。调用方必须先注销，再销毁 `LocalBuffer`。
+
+注册/注销不是传输动作，而是 Segment 资源关系变更。如果放在 `TransferEngine` 上，TE 就会拥有本应属于 SegmentService 的状态，MemoryEngine 也无法以同一套语义复用注册关系。因此 P0 把 `RegisterLocalBuffer`/`RegisterLocalMemory` 放在 `DataFabric`，TE 只消费结果。
 
 #### 1.3.2 为什么把 MemoryManager 改名为 BufferManager
 
@@ -215,7 +217,7 @@ flowchart TB
 业务调用路径固定为：
 
 1. 创建 `DataFabric` 并确认 `Available()`；通过它取得 `TransferEngine`，需要分配时再取得 `BufferManager`。
-2. 由调用方分配本地缓冲区，并通过 `RegisterLocalMemory` 注册给引擎；独立部署可以先用同一个 `DataFabric` 下的 `BufferManager` 分配 `LocalBuffer`。
+2. 由调用方分配本地缓冲区，并通过 `DataFabric::RegisterLocalBuffer` 或 `DataFabric::RegisterLocalMemory` 注册；独立部署可以先用同一个 `DataFabric` 下的 `BufferManager` 分配 `LocalBuffer`。
 3. 通过 `DataFabric::OpenSegment` 打开目标 Segment。
 4. 简单路径直接调用 `TransferSync`；需要保留在途操作或做流水线时，调用 `TransferAsync` 得到 `TransferHandle`。
 5. 用 `Wait` 等待或轮询：`-1` 无限等待，`0` 立即返回快照，`>0` 有界等待。
@@ -252,7 +254,7 @@ if (!fabric.Available()) {
 }
 TransferEngine &engine = fabric.Transfer();
 
-Status st = engine.RegisterLocalMemory(dst_addr, bytes, Permission::kGlobalReadWrite);
+Status st = fabric.RegisterLocalMemory(dst_addr, bytes, Permission::kGlobalReadWrite);
 if (!st.IsOk()) {
     return st;
 }
@@ -260,7 +262,7 @@ if (!st.IsOk()) {
 SegmentID target = 0;
 st = fabric.OpenSegment(&target, segmentName);
 if (!st.IsOk()) {
-    engine.UnregisterLocalMemory(dst_addr, bytes);
+    fabric.UnregisterLocalMemory(dst_addr, bytes);
     return st;
 }
 
@@ -286,12 +288,12 @@ for (const auto &task : result.tasks) {
 }
 
 fabric.CloseSegment(target);
-engine.UnregisterLocalMemory(dst_addr, bytes);
+fabric.UnregisterLocalMemory(dst_addr, bytes);
 ```
 
 ### 2.2 C++：独立部署使用 BufferManager
 
-独立部署时，由 `BufferManager` 分配适合传输的 `LocalBuffer`，再注册给 `TransferEngine`：
+独立部署时，由 `BufferManager` 分配适合传输的 `LocalBuffer`，再通过 `DataFabric` 注册：
 
 ```cpp
 DataFabric fabric;
@@ -308,14 +310,14 @@ if (!st.IsOk()) {
     return st;
 }
 
-st = engine.RegisterLocalMemory(buffer, Permission::kGlobalReadWrite);
+st = fabric.RegisterLocalBuffer(buffer, Permission::kGlobalReadWrite);
 if (!st.IsOk()) {
     buffers.Free(&buffer);
     return st;
 }
 
 // Request::source 使用 buffer.Data()；传输结束后先注销，再释放 buffer。
-engine.UnregisterLocalMemory(buffer);
+fabric.UnregisterLocalBuffer(buffer);
 buffers.Free(&buffer);
 ```
 
@@ -394,7 +396,7 @@ if not fabric.available():
     raise RuntimeError("data fabric unavailable")
 engine = fabric.transfer()
 
-engine.register_local_memory(dst_addr, size, Permission.GLOBAL_READ_WRITE)
+fabric.register_local_memory(dst_addr, size, Permission.GLOBAL_READ_WRITE)
 segment = fabric.open_segment("10.0.0.2:22000")
 
 request = Request(
@@ -417,7 +419,7 @@ for task in result.tasks:
         print(task.state, task.transferredBytes)
 
 fabric.close_segment(segment)
-engine.unregister_local_memory(dst_addr, size)
+fabric.unregister_local_memory(dst_addr, size)
 ```
 
 独立部署也可以使用 `BufferManager` 分配并以 `LocalBuffer` 注册：
@@ -425,10 +427,10 @@ engine.unregister_local_memory(dst_addr, size)
 ```python
 buffers = fabric.buffers()
 buffer = buffers.allocate(size, BufferOptions(location="cpu:0"))
-engine.register_local_buffer(buffer, Permission.GLOBAL_READ_WRITE)
+fabric.register_local_buffer(buffer, Permission.GLOBAL_READ_WRITE)
 
 # 传输完成后先注销，再释放 buffer。
-engine.unregister_local_buffer(buffer)
+fabric.unregister_local_buffer(buffer)
 buffers.free(buffer)
 ```
 
@@ -539,18 +541,6 @@ public:
 
     bool Available() const;
 
-    Status RegisterLocalMemory(const LocalBuffer &buffer,
-                               Permission permission = Permission::kGlobalReadWrite);
-    Status UnregisterLocalMemory(const LocalBuffer &buffer);
-    Status RegisterLocalMemory(void *addr, size_t size,
-                               Permission permission = Permission::kGlobalReadWrite);
-    Status UnregisterLocalMemory(void *addr, size_t size = 0);
-    Status RegisterLocalMemory(const std::vector<void *> &addrs,
-                               const std::vector<size_t> &sizes,
-                               Permission permission = Permission::kGlobalReadWrite);
-    Status UnregisterLocalMemory(const std::vector<void *> &addrs,
-                                 const std::vector<size_t> &sizes = {});
-
     // 结果型 API：直接返回 TransferResult，调用级错误在 result.callStatus 中。
     TransferResult TransferSync(const std::vector<Request> &requests,
                                 int64_t timeoutMs = -1);
@@ -594,6 +584,18 @@ public:
     Status OpenSegment(SegmentID *handle, const std::string &segmentName);
     Status CloseSegment(SegmentID handle);
     Status GetSegmentInfo(SegmentID handle, SegmentInfo *info);
+
+    Status RegisterLocalBuffer(const LocalBuffer &buffer,
+                               Permission permission = Permission::kGlobalReadWrite);
+    Status UnregisterLocalBuffer(const LocalBuffer &buffer);
+    Status RegisterLocalMemory(void *addr, size_t size,
+                               Permission permission = Permission::kGlobalReadWrite);
+    Status UnregisterLocalMemory(void *addr, size_t size = 0);
+    Status RegisterLocalMemory(const std::vector<void *> &addrs,
+                               const std::vector<size_t> &sizes,
+                               Permission permission = Permission::kGlobalReadWrite);
+    Status UnregisterLocalMemory(const std::vector<void *> &addrs,
+                                 const std::vector<size_t> &sizes = {});
 
     TransferEngine &Transfer();
     BufferManager &Buffers();
@@ -663,19 +665,18 @@ class DataFabric:
     def open_segment(self, segmentName: str) -> SegmentID: ...
     def close_segment(self, handle: SegmentID) -> None: ...
     def get_segment_info(self, handle: SegmentID) -> SegmentInfo: ...
-    def transfer(self) -> TransferEngine: ...
-    def buffers(self) -> BufferManager: ...
-
-
-class TransferEngine:
-    def available(self) -> bool: ...
-
     def register_local_buffer(self, buffer: LocalBuffer,
                               permission: Permission = Permission.GLOBAL_READ_WRITE) -> None: ...
     def unregister_local_buffer(self, buffer: LocalBuffer) -> None: ...
     def register_local_memory(self, addr: int, size: int,
                               permission: Permission = Permission.GLOBAL_READ_WRITE) -> None: ...
     def unregister_local_memory(self, addr: int, size: int = 0) -> None: ...
+    def transfer(self) -> TransferEngine: ...
+    def buffers(self) -> BufferManager: ...
+
+
+class TransferEngine:
+    def available(self) -> bool: ...
 
     def transfer_sync(self, requests: Sequence[Request],
                       timeoutMs: int = -1) -> TransferResult: ...
@@ -706,13 +707,13 @@ Python 分两类接口：
 
 ### 5.2 本地内存
 
-- `TransferEngine` 不分配业务 buffer；本地 buffer 由调用方或宿主 worker 负责分配和释放，TE 只通过 `RegisterLocalMemory`/`UnregisterLocalMemory` 管理注册关系。
+- `TransferEngine` 既不分配也不注册业务 buffer；本地 buffer 由调用方或宿主 worker 负责分配和释放，注册关系由 `DataFabric::RegisterLocalBuffer`/`RegisterLocalMemory` 维护。
 - 独立部署可通过 `fabric.Buffers()` 获得 `BufferManager`，再用 `Allocate` 获得 `LocalBuffer`；`embedded` 模式可以直接注册 worker 已有的 raw buffer，不要求使用 `BufferManager`。
 - `LocalBuffer` 由 `BufferManager` 或调用方持有；注册到 SegmentService 后仍由原持有者负责生命周期，必须先注销再 `Free`/析构。
 - `LocalBuffer` 绑定创建它的 `DataFabric`；把 A fabric 创建的 `LocalBuffer` 注册到 B fabric 返回 `K_INVALID`。
-- `BufferOptions` 在分配阶段使用 `kind`、`location`、`transportType` 和 `globalAddress` 等分配相关字段；`permission` 等注册策略在 `RegisterLocalMemory` 时生效。
-- `RegisterLocalMemory` 成功后，才能提交引用该范围的请求。
-- `UnregisterLocalMemory` 前必须确认相关 task 已进入终态；无法确认时返回 `K_NOT_READY`。
+- `BufferOptions` 在分配阶段使用 `kind`、`location`、`transportType` 和 `globalAddress` 等分配相关字段；`permission` 等注册策略在 `RegisterLocalBuffer`/`RegisterLocalMemory` 时生效。
+- `DataFabric::RegisterLocalBuffer`/`RegisterLocalMemory` 成功后，才能提交引用该范围的请求。
+- `DataFabric::UnregisterLocalBuffer`/`UnregisterLocalMemory` 前必须确认相关 task 已进入终态；无法确认时返回 `K_NOT_READY`。
 - 同一范围重复注册、重叠注册或长度不一致属于 `K_INVALID`。`size == 0` 的注销表示注销该地址对应的完整已注册范围。
 - GVA 映射、View 和 Lease 不属于 TE；后续由 `MemoryEngine` 提供。TE 只接收已经可访问的本地地址。
 - TE 内部如果需要 staging/scratch buffer，由 TE 自己的 Transport 层管理，不暴露为业务 API，也不经过 `BufferManager`。
@@ -721,7 +722,7 @@ Python 分两类接口：
 
 - `kRead`：从 `<targetId, targetOffset>` 读取 `length` 字节到本地 `source`。
 - `kWrite`：从本地 `source` 写入 `<targetId, targetOffset>` 指向的远端范围。
-- `source` 是本地可访问的虚拟地址，必须已注册；如果它来自 GVA/View，应先由 `MemoryEngine` 映射得到。`targetId` 必须由 `DataFabric::OpenSegment` 获得。
+- `source` 是本地可访问的虚拟地址，必须已通过 `DataFabric::RegisterLocalBuffer` 或 `RegisterLocalMemory` 注册；如果它来自 GVA/View，应先由 `MemoryEngine` 映射得到。`targetId` 必须由 `DataFabric::OpenSegment` 获得。
 - `length == 0`、空 `source`、越界范围或非法 `targetId` 返回 `K_INVALID`。
 - `transportHint == kUnspec` 时由 TransferEngine 选路；非 `kUnspec` 只固定首次尝试，失败后的重选仍由 TransferEngine 负责。
 - `deadlineNs` 是绝对单调时钟时间戳，`0` 表示不设置请求级截止时间。
@@ -831,9 +832,9 @@ Python 的 `transfer_sync`、`wait` 返回 `TransferResult`；`transfer_async`�
 
 ### 5.7 并发约束
 
-- `DataFabric` 的 Segment 操作、`TransferEngine` 的内存注册和 handle 管理调用可以跨线程并发。
+- `DataFabric` 的 Segment 操作、buffer 注册和 `TransferEngine` 的 handle 管理调用可以跨线程并发。
 - 同一个 `TransferHandle` 的 `CancelTransfer`、`Wait` 不允许并发调用。
-- `RegisterLocalMemory`、`UnregisterLocalMemory`、`DataFabric::OpenSegment`、`DataFabric::CloseSegment` 与引用同一资源的在途任务之间存在生命周期约束，不能绕过状态检查并发释放。
+- `DataFabric::RegisterLocalBuffer`/`RegisterLocalMemory`、`DataFabric::UnregisterLocalBuffer`/`UnregisterLocalMemory`、`DataFabric::OpenSegment`、`DataFabric::CloseSegment` 与引用同一资源的在途任务之间存在生命周期约束，不能绕过状态检查并发释放。
 
 ## 6. 与 DataSystem 的接入边界
 
@@ -898,12 +899,13 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 17. `DataFabric` 是唯一 composition root；`DataFabric::Transfer()` 和 `DataFabric::Buffers()` 分别返回 `TransferEngine`/`BufferManager`。不引入跨模块共享的 `RuntimeContext` 或 `ResourceRegistry`；组件只依赖 `ISegmentDirectory`、`ITransportRegistry`、`IBufferAllocator`、`IAllocatorRegistry`、`IDeviceRegistry` 等窄接口。
 18. `MemoryManager` 改名为 `BufferManager`。它覆盖 host/device/file/disk，位于资源层，是 TE/MemoryEngine 之下的一层；TE 不直接依赖它。`MemoryEngine` 负责池化、GVA/直访、View/Lease，复用 `SegmentService` 和 `BufferManager`。
 19. `MemoryEngine` 的首批目标场景是 EmbeddingTable、KV cache、模型权重共享、零拷贝推理 I/O、host/device 统一内存池、file-backed 大对象、多租户 View/Lease 和 obmm/memfabric 类直接访问。
+20. 本地 buffer 注册/注销属于 `DataFabric`/`SegmentService`，不属于 `TransferEngine`。TE 只消费已注册 buffer，不拥有注册关系。
 
 ## 9. P0 验收标准
 
 - 简单业务路径通过 `DataFabric` 取得 `TransferEngine`，使用 `DataFabric::OpenSegment`、`Request`、`TransferResult` 就能表达一次 READ 或 WRITE，不需要感知 handle 或内部 batch。
 - C++ 和 Python 都能表达 `DataFabric` 初始化、取得 TE/BufferManager、本地 buffer 注册、Segment 打开/关闭、`TransferSync`/`TransferAsync`、逐任务状态和整体结果。
-- 独立部署可以通过 `fabric.Buffers()` 获取 `BufferManager`，分配 `LocalBuffer` 并注册给 `fabric.Transfer()`；`embedded` 不要求使用 `BufferManager`。
+- 独立部署可以通过 `fabric.Buffers()` 获取 `BufferManager`，分配 `LocalBuffer` 并通过 `fabric.RegisterLocalBuffer()` 注册；`embedded` 不要求使用 `BufferManager`。
 - 公开 API 中没有 `installTransport`、后端选择器、对象键、protobuf 或 Worker 内部地址。
 - `transportHint` 默认 `kUnspec`，不设置时由 TransferEngine 选路。
 - `Wait` 的超时、取消和 `PENDING` 内存安全语义在 C++/Python 中一致。
