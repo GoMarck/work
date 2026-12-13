@@ -38,12 +38,12 @@ DataFabric
 
 ### 1.1 Segment、Segment 描述符和控制面
 
-`Segment` 是 `DataFabric` 向外界发布的“可访问资源域”，不是 TransferEngine 的私有对象。它可以是内存区间，也可以是 file/disk 区间。业务只看到 `SegmentID` 和 `segment_name`，但数据面真正执行 RDMA/HIXL/UCX 传输时，还需要知道对端的地址、长度、设备位置、RPC 地址以及传输协议相关的 key/endpoint。这些控制信息组成 `SegmentDesc`（Segment 描述符）。
+`Segment` 是 `DataFabric` 向外界发布的“可访问资源域”，不是 TransferEngine 的私有对象。它可以是内存区间，也可以是 file/disk 区间。业务只看到 `SegmentID` 和 `segmentName`，但数据面真正执行 RDMA/HIXL/UCX 传输时，还需要知道对端的地址、长度、设备位置、RPC 地址以及传输协议相关的 key/endpoint。这些控制信息组成 `SegmentDesc`（Segment 描述符）。
 
-控制面不是数据面，也不是 DataSystem 的对象元数据。它只解决一个问题：**给定一个 `segment_name`，如何找到当前有效的 `SegmentDesc`。** 可以把它理解成一个很小的目录：
+控制面不是数据面，也不是 DataSystem 的对象元数据。它只解决一个问题：**给定一个 `segmentName`，如何找到当前有效的 `SegmentDesc`。** 可以把它理解成一个很小的目录：
 
 ```text
-segment_name  ->  SegmentDesc
+segmentName  ->  SegmentDesc
 ```
 
 `SegmentDesc` 通常包含：
@@ -58,16 +58,16 @@ segment_name  ->  SegmentDesc
 
 | 模式 | `DataFabric::OpenSegment(name)` 如何拿到描述符 |
 | --- | --- |
-| `p2p` | 把 `segment_name` 当作对端可达的 `ip:port`，通过 SegmentService 自己的控制面 RPC 向对端请求描述符 |
+| `p2p` | 把 `segmentName` 当作对端可达的 `ip:port`，通过 SegmentService 自己的控制面 RPC 向对端请求描述符 |
 | `embedded` | 宿主注入 `SegmentDescProvider`，由宿主 adapter 通过已有控制面（例如 worker RPC）获取描述符 |
 
-不再支持 TE 自带的 etcd/Redis/HTTP 中心目录，也不提供 `metadata_servers` 配置。中心目录带来的额外部署、运维和一致性成本不在本设计范围内。
+不再支持 TE 自带的 etcd/Redis/HTTP 中心目录，也不提供 `metadataServers` 配置。中心目录带来的额外部署、运维和一致性成本不在本设计范围内。
 
 在 `p2p` 模式下，本地 Segment 名称通常就是本机控制面地址，例如 `10.0.0.2:22000`；SegmentService 会启动自己的控制面 RPC。在 `embedded` 模式下，SegmentService 不启动控制面 RPC，完全复用宿主的 RPC。
 
 `DataFabric::OpenSegment` 是“按名称获取描述符”的唯一公开路径。`embedded` 模式下，`SegmentDescProvider` 返回描述符 blob 后，由 `SegmentService` 内部完成解码和 Segment 注册；业务层不接触 blob，也不负责导入描述符。
 
-DataSystem 已经有对象目录、worker 路由和副本选择，因此 SegmentService 的控制面不应重复承担对象语义。DataSystem 只需要把对象位置转换成 `SegmentID + target_offset`；`segment_name` 如何解析由 `DataFabric::OpenSegment` 或 DataSystem 自己的控制面完成。
+DataSystem 已经有对象目录、worker 路由和副本选择，因此 SegmentService 的控制面不应重复承担对象语义。DataSystem 只需要把对象位置转换成 `SegmentID + targetOffset`；`segmentName` 如何解析由 `DataFabric::OpenSegment` 或 DataSystem 自己的控制面完成。
 
 ### 1.2 嵌入宿主进程：embedded control plane
 
@@ -75,7 +75,7 @@ DataSystem 已经有对象目录、worker 路由和副本选择，因此 Segment
 
 ```cpp
 struct GetSegmentDescOptions {
-    uint64_t deadline_ns = 0;  // 绝对单调时钟；0 表示由宿主 adapter 使用默认超时
+    uint64_t deadlineNs = 0;  // 绝对单调时钟；0 表示由宿主 adapter 使用默认超时
 };
 
 class SegmentDescProvider {
@@ -84,8 +84,8 @@ public:
 
     // 返回 versioned、opaque 的 SegmentDesc blob；TE 不关心它来自
     // worker RPC、DataSystem master 还是本地缓存。
-    virtual Status GetSegmentDesc(const std::string &segment_name,
-                                  std::string *descriptor_blob,
+    virtual Status GetSegmentDesc(const std::string &segmentName,
+                                  std::string *descriptorBlob,
                                   const GetSegmentDescOptions &options) = 0;
 };
 ```
@@ -94,16 +94,16 @@ public:
 
 ```cpp
 struct SegmentServiceConfig {
-    std::string local_segment_name;
-    std::string rpc_address;   // 仅 p2p
-    uint16_t rpc_port = 0;     // 仅 p2p
-    std::shared_ptr<SegmentDescProvider> segment_desc_provider;
+    std::string localSegmentName;
+    std::string rpcAddress;   // 仅 p2p
+    uint16_t rpcPort = 0;     // 仅 p2p
+    std::shared_ptr<SegmentDescProvider> segmentDescProvider;
 };
 ```
 
 行为约定：
 
-- `segment_desc_provider != nullptr` 时进入 `embedded` 模式：SegmentService 不启动自己的控制面 RPC；`DataFabric::OpenSegment(name)` 调用 `provider->GetSegmentDesc()` 拿到描述符 blob，随后由 SegmentService 内部解码并导入。
+- `segmentDescProvider != nullptr` 时进入 `embedded` 模式：SegmentService 不启动自己的控制面 RPC；`DataFabric::OpenSegment(name)` 调用 `provider->GetSegmentDesc()` 拿到描述符 blob，随后由 SegmentService 内部解码并导入。
 - 远端描述符的导入是 `DataFabric::OpenSegment` 的内部步骤，不再暴露 `ImportRemoteSegment` 一类的公开函数。
 - worker 侧只需要做两个 adapter：
   - 服务端 adapter：worker RPC handler 调用 adapter-only 的 `ExportLocalSegmentDesc()`，把返回的 blob 放进 worker 自己的 RPC 响应。
@@ -229,7 +229,7 @@ flowchart TB
 - Worker 内部地址、protobuf 类型。
 - 任何临时票据对象。本设计统一使用 `TransferResult`。
 
-`transport_hint` 是唯一的可选路径提示，默认值为 `UNSPEC`。它只影响首次选路，不改变请求语义；DataSystem 正常调用不应依赖它。
+`transportHint` 是唯一的可选路径提示，默认值为 `UNSPEC`。它只影响首次选路，不改变请求语义；DataSystem 正常调用不应依赖它。
 
 `TransferSync` 是默认入口：调用方只给一组 `Request`，引擎内部完成 handle 创建、提交、等待和回收。只有需要同时保留多个异步操作或做流水线时，才需要显式使用 `TransferHandle` 和 `TransferAsync`。公开 API 中没有 `BatchID`，也没有 `AllocateBatch`/`FreeBatch`。
 
@@ -258,7 +258,7 @@ if (!st.IsOk()) {
 }
 
 SegmentID target = 0;
-st = fabric.OpenSegment(&target, segment_name);
+st = fabric.OpenSegment(&target, segmentName);
 if (!st.IsOk()) {
     engine.UnregisterLocalMemory(dst_addr, bytes);
     return st;
@@ -267,15 +267,15 @@ if (!st.IsOk()) {
 Request request{};
 request.opcode = Request::OpCode::kRead;
 request.source = dst_addr;
-request.target_id = target;
-request.target_offset = src_offset;
+request.targetId = target;
+request.targetOffset = src_offset;
 request.length = bytes;
 request.priority = Priority::kHigh;
-request.transport_hint = TransportType::kUnspec;  // 引擎选路
+request.transportHint = TransportType::kUnspec;  // 引擎选路
 
-TransferResult result = engine.TransferSync({ request }, /*timeout_ms=*/1000);
-if (!result.call_status.IsOk()) {
-    // 超时等调用级错误在 call_status 中；result 仍包含逐任务状态。
+TransferResult result = engine.TransferSync({ request }, /*timeoutMs=*/1000);
+if (!result.callStatus.IsOk()) {
+    // 超时等调用级错误在 callStatus 中；result 仍包含逐任务状态。
     // 在确认没有 PENDING task 之前，不能复用 dst_addr。
 }
 
@@ -300,7 +300,7 @@ BufferManager &buffers = fabric.Buffers();
 
 BufferOptions options;
 options.location = "cpu:0";
-options.transport_type = TransportType::kUnspec;  // 由 BufferManager 选择可用后端
+options.transportType = TransportType::kUnspec;  // 由 BufferManager 选择可用后端
 
 LocalBuffer buffer;
 Status st = buffers.Allocate(bytes, options, &buffer);
@@ -332,8 +332,8 @@ if (!st.IsOk()) {
     return st;
 }
 
-TransferResult result = engine.Wait(handle, /*timeout_ms=*/1000);
-if (!result.call_status.IsOk()) {
+TransferResult result = engine.Wait(handle, /*timeoutMs=*/1000);
+if (!result.callStatus.IsOk()) {
     // 超时或引擎级错误；继续查询，直到没有 PENDING task。
 }
 ```
@@ -353,7 +353,7 @@ Status DataSystemTransferAdapter::Read(const ObjectRange &range, void *dst)
     }
 
     SegmentID segment = 0;
-    Status st = fabric_.OpenSegment(&segment, range.segment_name);
+    Status st = fabric_.OpenSegment(&segment, range.segmentName);
     if (!st.IsOk()) {
         return st;
     }
@@ -361,14 +361,14 @@ Status DataSystemTransferAdapter::Read(const ObjectRange &range, void *dst)
     Request request{};
     request.opcode = Request::OpCode::kRead;
     request.source = dst;
-    request.target_id = segment;
-    request.target_offset = range.offset;
+    request.targetId = segment;
+    request.targetOffset = range.offset;
     request.length = range.length;
-    request.deadline_ns = range.deadline_ns;
+    request.deadlineNs = range.deadlineNs;
 
-    TransferResult result = engine_.TransferSync({ request }, range.timeout_ms);
-    if (!result.call_status.IsOk()) {
-        return result.call_status;
+    TransferResult result = engine_.TransferSync({ request }, range.timeoutMs);
+    if (!result.callStatus.IsOk()) {
+        return result.callStatus;
     }
     if (result.overall.state != TransferState::kCompleted) {
         return Status(K_RUNTIME_ERROR, "transfer task did not complete");
@@ -400,21 +400,21 @@ segment = fabric.open_segment("10.0.0.2:22000")
 request = Request(
     opcode=RequestOpcode.READ,
     source=dst_addr,
-    target_id=segment,
-    target_offset=src_offset,
+    targetId=segment,
+    targetOffset=src_offset,
     length=size,
     priority=Priority.HIGH,
-    transport_hint=TransportType.UNSPEC,
+    transportHint=TransportType.UNSPEC,
 )
 
-result = engine.transfer_sync([request], timeout_ms=1000)
-if not result.call_status.is_ok():
-    # 超时等调用级错误在 call_status 中；result 仍包含逐任务状态。
+result = engine.transfer_sync([request], timeoutMs=1000)
+if not result.callStatus.is_ok():
+    # 超时等调用级错误在 callStatus 中；result 仍包含逐任务状态。
     pass
 
 for task in result.tasks:
     if task.state != TransferState.COMPLETED:
-        print(task.state, task.transferred_bytes)
+        print(task.state, task.transferredBytes)
 
 fabric.close_segment(segment)
 engine.unregister_local_memory(dst_addr, size)
@@ -436,12 +436,12 @@ buffers.free(buffer)
 
 ```python
 handle = engine.transfer_async([request])
-result = engine.wait(handle, timeout_ms=1000)
+result = engine.wait(handle, timeoutMs=1000)
 ```
 
 ## 3. 冻结的 C++ API
 
-新 API 放在 `datasystem::transfer`。C++ 公开函数统一使用大驼峰，字段使用 snake_case；Python 使用 snake_case。现有 `datasystem::TransferEngine` 保持不动，作为旧接口兼容层。
+新 API 放在 `datasystem::transfer`。C++ 公开函数统一使用大驼峰，公开字段和 API 参数使用小驼峰；Python 方法使用 snake_case，公开字段使用小驼峰。现有 `datasystem::TransferEngine` 保持不动，作为旧接口兼容层。
 
 ```cpp
 namespace datasystem::transfer {
@@ -452,28 +452,28 @@ using SegmentID = uint64_t;
 class TransferHandle;
 
 struct GetSegmentDescOptions {
-    uint64_t deadline_ns = 0;
+    uint64_t deadlineNs = 0;
 };
 
 // embedded 模式下由宿主注入的描述符提供者。SegmentService 只接收 versioned、opaque 的 blob。
 class SegmentDescProvider {
 public:
     virtual ~SegmentDescProvider() = default;
-    virtual Status GetSegmentDesc(const std::string &segment_name,
-                                  std::string *descriptor_blob,
+    virtual Status GetSegmentDesc(const std::string &segmentName,
+                                  std::string *descriptorBlob,
                                   const GetSegmentDescOptions &options) = 0;
 };
 
 struct SegmentServiceConfig {
-    std::string local_segment_name;  // p2p 为空时自动生成 ip:port；embedded 模式必填
-    std::string rpc_address;         // 仅 p2p 模式使用
-    uint16_t rpc_port = 0;           // 仅 p2p 模式使用
+    std::string localSegmentName;  // p2p 为空时自动生成 ip:port；embedded 模式必填
+    std::string rpcAddress;         // 仅 p2p 模式使用
+    uint16_t rpcPort = 0;           // 仅 p2p 模式使用
     // 非空时进入 embedded 模式：不启动 SegmentService 控制面 RPC。
-    std::shared_ptr<SegmentDescProvider> segment_desc_provider;
+    std::shared_ptr<SegmentDescProvider> segmentDescProvider;
 };
 
 struct EngineConfig {
-    std::string device_name;
+    std::string deviceName;
 };
 
 enum class BufferKind : int {
@@ -487,11 +487,11 @@ struct BufferOptions {
     BufferKind kind = BufferKind::kHostMemory;
     std::string location = "*";
     Permission permission = Permission::kGlobalReadWrite;
-    TransportType transport_type = TransportType::kUnspec;
-    std::string shm_path;
-    size_t shm_offset = 0;
+    TransportType transportType = TransportType::kUnspec;
+    std::string shmPath;
+    size_t shmOffset = 0;
     bool internal = false;
-    uint64_t global_address = 0;
+    uint64_t globalAddress = 0;
 };
 
 // 独立部署时由 BufferManager 返回的 RAII 缓冲区；embedded 模式可不使用。
@@ -551,26 +551,26 @@ public:
     Status UnregisterLocalMemory(const std::vector<void *> &addrs,
                                  const std::vector<size_t> &sizes = {});
 
-    // 结果型 API：直接返回 TransferResult，调用级错误在 result.call_status 中。
+    // 结果型 API：直接返回 TransferResult，调用级错误在 result.callStatus 中。
     TransferResult TransferSync(const std::vector<Request> &requests,
-                                int64_t timeout_ms = -1);
+                                int64_t timeoutMs = -1);
 
     // 控制型 API：只表示请求是否被受理；K_OK 不代表数据已经传完。
     Status TransferAsync(const std::vector<Request> &requests,
                          TransferHandle *handle);
 
-    Status CancelTransfer(const TransferHandle &handle, size_t task_id);
+    Status CancelTransfer(const TransferHandle &handle, size_t taskId);
     TransferResult Wait(const TransferHandle &handle,
-                        int64_t timeout_ms = -1);
+                        int64_t timeoutMs = -1);
 
 private:
     TransferEngine();
-    explicit TransferEngine(const std::string &config_path);
+    explicit TransferEngine(const std::string &configPath);
     explicit TransferEngine(const EngineConfig &config);
 };
 
 struct DataFabricConfig {
-    SegmentServiceConfig segment_service;
+    SegmentServiceConfig segmentService;
     EngineConfig engine;
 };
 
@@ -579,7 +579,7 @@ struct DataFabricConfig {
 class DataFabric {
 public:
     DataFabric();
-    explicit DataFabric(const std::string &config_path);
+    explicit DataFabric(const std::string &configPath);
     explicit DataFabric(const DataFabricConfig &config);
     ~DataFabric();
 
@@ -591,7 +591,7 @@ public:
     std::string GetControlAddress() const;
     uint16_t GetControlPort() const;
 
-    Status OpenSegment(SegmentID *handle, const std::string &segment_name);
+    Status OpenSegment(SegmentID *handle, const std::string &segmentName);
     Status CloseSegment(SegmentID handle);
     Status GetSegmentInfo(SegmentID handle, SegmentInfo *info);
 
@@ -606,11 +606,11 @@ public:
 
 - `TransferSync` 是默认入口：内部创建 handle、提交、等待和回收，调用方不需要感知 handle 生命周期。
 - `TransferAsync` 只在请求被受理后返回 handle；`Status::IsOk()` 只表示受理成功，不表示传输完成。调用方用 handle 查询、等待或取消。
-- `Wait` 是唯一的结果查询/等待入口：`timeout_ms == -1` 无限等待，`0` 立即返回当前快照，`>0` 表示调用级等待上限。
-- `Wait` 直接返回 `TransferResult`，调用级错误在 `result.call_status` 中，不再使用出参。
-- `TransferSync` 没有返回 handle，因此 `timeout_ms == 0` 不适用，返回 `K_INVALID`；`-1` 表示无限等待，`>0` 表示有界等待并保证返回前排空。
-- 控制面模式由配置隐式选择：未注入 `segment_desc_provider` 时为 `p2p`；注入后为 `embedded`。`embedded` 模式下 `rpc_address` 必须为空且 `rpc_port == 0`，`p2p` 模式下 `segment_desc_provider` 必须为空；混用返回 `K_INVALID`。
-- `segment_desc_provider != nullptr` 时进入 `embedded` 模式：`DataFabric::OpenSegment` 通过 provider 获取描述符 blob，并由 SegmentService 内部解码和导入；SegmentService 不启动自己的控制面 RPC。
+- `Wait` 是唯一的结果查询/等待入口：`timeoutMs == -1` 无限等待，`0` 立即返回当前快照，`>0` 表示调用级等待上限。
+- `Wait` 直接返回 `TransferResult`，调用级错误在 `result.callStatus` 中，不再使用出参。
+- `TransferSync` 没有返回 handle，因此 `timeoutMs == 0` 不适用，返回 `K_INVALID`；`-1` 表示无限等待，`>0` 表示有界等待并保证返回前排空。
+- 控制面模式由配置隐式选择：未注入 `segmentDescProvider` 时为 `p2p`；注入后为 `embedded`。`embedded` 模式下 `rpcAddress` 必须为空且 `rpcPort == 0`，`p2p` 模式下 `segmentDescProvider` 必须为空；混用返回 `K_INVALID`。
+- `segmentDescProvider != nullptr` 时进入 `embedded` 模式：`DataFabric::OpenSegment` 通过 provider 获取描述符 blob，并由 SegmentService 内部解码和导入；SegmentService 不启动自己的控制面 RPC。
 - `DataFabric::OpenSegment`/`CloseSegment`/`GetSegmentInfo` 是 Segment 的唯一公开入口；`TransferEngine` 不再暴露 Segment 管理接口。
 - `TransferEngine` 不暴露 GVA 映射接口。需要 GVA/View/Lease 时，由后续 `MemoryEngine` 提供，再把得到的本地地址交给 TE。
 - `ImportRemoteSegment` 不属于公开 API。`embedded::ExportLocalSegmentDesc` 仅用于宿主服务端 adapter 生成响应 blob，不属于业务 API；网络传输由宿主 adapter 负责。
@@ -627,7 +627,7 @@ namespace datasystem::transfer::embedded {
 // 序列化当前本地 SegmentDesc，不发起网络请求。
 // 业务模块不应调用；DataFabric/SegmentService 不依赖 worker/brpc/protobuf 类型。
 Status ExportLocalSegmentDesc(const DataFabric &fabric,
-                              std::string *segment_desc_blob);
+                              std::string *segmentDescBlob);
 
 }  // namespace datasystem::transfer::embedded
 ```
@@ -654,13 +654,13 @@ class BufferManager:
 
 
 class DataFabric:
-    def __init__(self, config_path: Optional[str] = None,
+    def __init__(self, configPath: Optional[str] = None,
                  config: Optional[DataFabricConfig] = None): ...
     def available(self) -> bool: ...
     def local_segment_name(self) -> str: ...
     def control_address(self) -> str: ...
     def control_port(self) -> int: ...
-    def open_segment(self, segment_name: str) -> SegmentID: ...
+    def open_segment(self, segmentName: str) -> SegmentID: ...
     def close_segment(self, handle: SegmentID) -> None: ...
     def get_segment_info(self, handle: SegmentID) -> SegmentInfo: ...
     def transfer(self) -> TransferEngine: ...
@@ -678,21 +678,21 @@ class TransferEngine:
     def unregister_local_memory(self, addr: int, size: int = 0) -> None: ...
 
     def transfer_sync(self, requests: Sequence[Request],
-                      timeout_ms: int = -1) -> TransferResult: ...
+                      timeoutMs: int = -1) -> TransferResult: ...
     def transfer_async(self, requests: Sequence[Request]) -> TransferHandle: ...
-    def cancel_transfer(self, handle: TransferHandle, task_id: int) -> None: ...
+    def cancel_transfer(self, handle: TransferHandle, taskId: int) -> None: ...
 
     def wait(self, handle: TransferHandle,
-             timeout_ms: int = -1) -> TransferResult: ...
+             timeoutMs: int = -1) -> TransferResult: ...
 ```
 
 Python 分两类接口：
 
 - `transfer_async`、`cancel_transfer` 等控制操作失败时抛 `TransferError`；`transfer_async` 成功只表示请求被受理，不表示传输完成。
-- `transfer_sync`、`wait` 直接返回 `TransferResult`；超时等调用级错误在 `result.call_status` 中，不抛异常。逐任务状态在 `result.tasks` 中。
-- `wait(handle, -1)` 无限等待，`wait(handle, 0)` 立即返回当前快照，`wait(handle, timeout_ms > 0)` 有界等待。
+- `transfer_sync`、`wait` 直接返回 `TransferResult`；超时等调用级错误在 `result.callStatus` 中，不抛异常。逐任务状态在 `result.tasks` 中。
+- `wait(handle, -1)` 无限等待，`wait(handle, 0)` 立即返回当前快照，`wait(handle, timeoutMs > 0)` 有界等待。
 
-`TransferResult.call_status` 是 Python 的 `Status` 对象，可直接调用 `is_ok()`、`is_error()` 和 `to_string()`。
+`TransferResult.callStatus` 是 Python 的 `Status` 对象，可直接调用 `is_ok()`、`is_error()` 和 `to_string()`。
 
 ## 5. 行为契约
 
@@ -710,7 +710,7 @@ Python 分两类接口：
 - 独立部署可通过 `fabric.Buffers()` 获得 `BufferManager`，再用 `Allocate` 获得 `LocalBuffer`；`embedded` 模式可以直接注册 worker 已有的 raw buffer，不要求使用 `BufferManager`。
 - `LocalBuffer` 由 `BufferManager` 或调用方持有；注册到 SegmentService 后仍由原持有者负责生命周期，必须先注销再 `Free`/析构。
 - `LocalBuffer` 绑定创建它的 `DataFabric`；把 A fabric 创建的 `LocalBuffer` 注册到 B fabric 返回 `K_INVALID`。
-- `BufferOptions` 在分配阶段使用 `kind`、`location`、`transport_type` 和 `global_address` 等分配相关字段；`permission` 等注册策略在 `RegisterLocalMemory` 时生效。
+- `BufferOptions` 在分配阶段使用 `kind`、`location`、`transportType` 和 `globalAddress` 等分配相关字段；`permission` 等注册策略在 `RegisterLocalMemory` 时生效。
 - `RegisterLocalMemory` 成功后，才能提交引用该范围的请求。
 - `UnregisterLocalMemory` 前必须确认相关 task 已进入终态；无法确认时返回 `K_NOT_READY`。
 - 同一范围重复注册、重叠注册或长度不一致属于 `K_INVALID`。`size == 0` 的注销表示注销该地址对应的完整已注册范围。
@@ -719,25 +719,25 @@ Python 分两类接口：
 
 ### 5.3 Request 语义
 
-- `kRead`：从 `<target_id, target_offset>` 读取 `length` 字节到本地 `source`。
-- `kWrite`：从本地 `source` 写入 `<target_id, target_offset>` 指向的远端范围。
-- `source` 是本地可访问的虚拟地址，必须已注册；如果它来自 GVA/View，应先由 `MemoryEngine` 映射得到。`target_id` 必须由 `DataFabric::OpenSegment` 获得。
-- `length == 0`、空 `source`、越界范围或非法 `target_id` 返回 `K_INVALID`。
-- `transport_hint == kUnspec` 时由 TransferEngine 选路；非 `kUnspec` 只固定首次尝试，失败后的重选仍由 TransferEngine 负责。
-- `deadline_ns` 是绝对单调时钟时间戳，`0` 表示不设置请求级截止时间。
+- `kRead`：从 `<targetId, targetOffset>` 读取 `length` 字节到本地 `source`。
+- `kWrite`：从本地 `source` 写入 `<targetId, targetOffset>` 指向的远端范围。
+- `source` 是本地可访问的虚拟地址，必须已注册；如果它来自 GVA/View，应先由 `MemoryEngine` 映射得到。`targetId` 必须由 `DataFabric::OpenSegment` 获得。
+- `length == 0`、空 `source`、越界范围或非法 `targetId` 返回 `K_INVALID`。
+- `transportHint == kUnspec` 时由 TransferEngine 选路；非 `kUnspec` 只固定首次尝试，失败后的重选仍由 TransferEngine 负责。
+- `deadlineNs` 是绝对单调时钟时间戳，`0` 表示不设置请求级截止时间。
 
 ### 5.4 状态模型：Status、TransferState、TransferTaskStatus 和 TransferResult
 
 `TransferHandle` 是异步操作句柄，不是数据单位。`TransferSync` 隐藏它；只有 `TransferAsync` 高级路径需要显式持有。
 
-- `TransferSync(requests, timeout_ms)` 内部创建 handle、提交、等待并回收，调用方不需要感知 handle 或内部 batch。
-- `TransferSync` 没有把 handle 交给调用方，因此它不允许带着 `PENDING` task 返回。即使等待超过 `timeout_ms`，它也应先请求取消并继续等待排空，再返回最终快照；`timeout_ms` 是取消/等待目标，不保证硬超时返回。
+- `TransferSync(requests, timeoutMs)` 内部创建 handle、提交、等待并回收，调用方不需要感知 handle 或内部 batch。
+- `TransferSync` 没有把 handle 交给调用方，因此它不允许带着 `PENDING` task 返回。即使等待超过 `timeoutMs`，它也应先请求取消并继续等待排空，再返回最终快照；`timeoutMs` 是取消/等待目标，不保证硬超时返回。
 - `TransferAsync(requests, &handle)` 只负责受理，不等待数据完成。一个 handle 对应一次提交；空数组返回 `K_INVALID`。
 - `TransferHandle` 持有 Segment 和已注册内存的引用。丢弃 handle 不代表取消已经下发的操作，调用方应先用 `Wait` 确认终态，再复用缓冲区。
 
 `TransferResult` 是一次查询或等待的快照，包含三部分：
 
-- `call_status`：这次 API 调用本身是否成功。它是调用级 `Status`，例如 `K_OK`、`K_INVALID`、`K_RPC_DEADLINE_EXCEEDED`。
+- `callStatus`：这次 API 调用本身是否成功。它是调用级 `Status`，例如 `K_OK`、`K_INVALID`、`K_RPC_DEADLINE_EXCEEDED`。
 - `overall`：所有 task 的聚合状态，类型是 `TransferTaskStatus`。
 - `tasks`：每个 `Request` 对应的逐任务状态，类型是 `TransferTaskStatus`。
 
@@ -745,28 +745,28 @@ Python 分两类接口：
 
 | 类型 | 回答的问题 | 出现位置 |
 | --- | --- | --- |
-| `Status` | 这次 API 调用是否成功？ | 控制型 API 的返回值；`TransferResult.call_status` |
+| `Status` | 这次 API 调用是否成功？ | 控制型 API 的返回值；`TransferResult.callStatus` |
 | `TransferState` | 这个 task 当前走到哪一步？ | `TransferTaskStatus.state` |
 | `TransferTaskStatus` | 这个 task 的进度快照是什么？ | `TransferResult.overall`、`TransferResult.tasks[i]` |
 | `TransferResult` | 这次传输操作当前的完整快照是什么？ | `TransferSync`、`Wait` 的返回值 |
 
-为什么 `Wait` 直接返回 `TransferResult`：等待的目的就是取得结果，超时也只是“这次等待调用没有在时限内完成”，适合放在 `call_status`；如果改成 `Status Wait(..., TransferResult*)`，调用方需要同时处理返回码和出参，两个错误通道反而更容易漏判。
+为什么 `Wait` 直接返回 `TransferResult`：等待的目的就是取得结果，超时也只是“这次等待调用没有在时限内完成”，适合放在 `callStatus`；如果改成 `Status Wait(..., TransferResult*)`，调用方需要同时处理返回码和出参，两个错误通道反而更容易漏判。
 
 为什么 `TransferAsync` 不返回 `TransferResult`：提交成功时还没有任何数据面结果。把 handle 和一堆 `PENDING` 快照塞进 `TransferResult`，会让“受理结果”和“传输结果”混在一起；因此 `TransferAsync` 只返回受理 `Status`，handle 通过出参给出，真正的结果由后续 `Wait` 返回。
 
 `TransferTaskStatus` 只描述数据面进度：
 
 - `state`：`INITIAL`、`PENDING`、`COMPLETED` 等。
-- `transferred_bytes`：已确认完成传输的字节数下界。
-- `error`：task 级错误详情；只有 `INVALID`、`CANCELED`、`TIMEOUT`、`FAILED` 等失败/终止状态才有意义，其他状态为 `K_OK`。它和 `call_status` 不是一回事。
+- `transferredBytes`：已确认完成传输的字节数下界。
+- `error`：task 级错误详情；只有 `INVALID`、`CANCELED`、`TIMEOUT`、`FAILED` 等失败/终止状态才有意义，其他状态为 `K_OK`。它和 `callStatus` 不是一回事。
 
-因此 `call_status` 和 `overall` 不能混用：查询成功但数据传输失败时，`call_status == K_OK`，`overall.state == FAILED`。
+因此 `callStatus` 和 `overall` 不能混用：查询成功但数据传输失败时，`callStatus == K_OK`，`overall.state == FAILED`。
 
 其他约定：
 
 - `tasks` 的顺序与提交顺序一致，`tasks.size()` 等于已提交请求数。
 - `overall` 按严重程度聚合：`FAILED > TIMEOUT > CANCELED > INVALID > PENDING > COMPLETED/INITIAL`。全部任务完成时才是 `COMPLETED`。
-- `overall.transferred_bytes` 是所有 task 的已确认字节数之和；`overall.error` 取最严重 task 的 `error`，全部正常时为 `K_OK`。
+- `overall.transferredBytes` 是所有 task 的已确认字节数之和；`overall.error` 取最严重 task 的 `error`，全部正常时为 `K_OK`。
 
 状态定义：
 
@@ -784,9 +784,9 @@ Python 分两类接口：
 
 ### 5.5 等待、超时和取消
 
-`Wait(handle, timeout_ms)` 是唯一的结果查询/等待入口，返回 `TransferResult`。`timeout_ms` 的语义统一如下：
+`Wait(handle, timeoutMs)` 是唯一的结果查询/等待入口，返回 `TransferResult`。`timeoutMs` 的语义统一如下：
 
-| `timeout_ms` | `Wait` 的行为 |
+| `timeoutMs` | `Wait` 的行为 |
 | --- | --- |
 | `-1` | 一直等待，直到所有 task 进入终态 |
 | `0` | 立即返回当前快照，不等待、不主动取消 |
@@ -794,11 +794,11 @@ Python 分两类接口：
 
 因此轮询不再需要单独的查询接口，直接用 `Wait(handle, 0)`。
 
-- `Wait(handle, 0)` 的 `call_status == K_OK` 只表示查询成功；`overall`/`tasks` 仍可能是 `PENDING` 或 `FAILED`。
-- `Wait(handle, -1)` 返回时所有 task 都已进入终态；`call_status == K_OK` 表示等待成功，不表示所有 task 都成功。
-- `Wait(handle, >0)` 超时时，`call_status` 返回 `K_RPC_DEADLINE_EXCEEDED`，`result.overall` 和 `result.tasks` 仍应填充当前可见状态；调用方必须继续用同一个 handle 查询，直到没有 `PENDING` 才能复用缓冲区。
+- `Wait(handle, 0)` 的 `callStatus == K_OK` 只表示查询成功；`overall`/`tasks` 仍可能是 `PENDING` 或 `FAILED`。
+- `Wait(handle, -1)` 返回时所有 task 都已进入终态；`callStatus == K_OK` 表示等待成功，不表示所有 task 都成功。
+- `Wait(handle, >0)` 超时时，`callStatus` 返回 `K_RPC_DEADLINE_EXCEEDED`，`result.overall` 和 `result.tasks` 仍应填充当前可见状态；调用方必须继续用同一个 handle 查询，直到没有 `PENDING` 才能复用缓冲区。
 - `TransferSync` 没有返回 handle，因此不能把“超时”直接等同于“可以复用缓冲区”。实现必须先完成取消/排空再返回；这是 P1 后端必须满足的 quiescence 契约。
-- `TransferSync` 的 `timeout_ms == 0` 不适用，返回 `K_INVALID`；它只接受 `-1` 或 `>0`。
+- `TransferSync` 的 `timeoutMs == 0` 不适用，返回 `K_INVALID`；它只接受 `-1` 或 `>0`。
 - `CancelTransfer` 是尽力而为且幂等；返回 `K_OK` 只表示取消请求已受理，不表示任务已进入终态。
 
 ### 5.6 错误模型
@@ -809,7 +809,7 @@ C++ 的返回类型由“这个 API 是否能直接给出传输结果”决定�
 | --- | --- | --- |
 | `TransferSync` | `TransferResult` | 等待到终态后返回调用状态和逐任务结果 |
 | `TransferAsync` | `Status` + 出参 `TransferHandle` | 只表示是否受理；此时还没有传输结果 |
-| `Wait` | `TransferResult` | 唯一查询/等待入口；超时策略由 `timeout_ms` 决定 |
+| `Wait` | `TransferResult` | 唯一查询/等待入口；超时策略由 `timeoutMs` 决定 |
 | `CancelTransfer` | `Status` | 只表示取消请求是否受理 |
 | Segment/内存操作 | `Status` | 纯控制操作，成功时没有传输结果负载 |
 
@@ -821,11 +821,11 @@ C++ 的返回类型由“这个 API 是否能直接给出传输结果”决定�
 | `K_NOT_READY` | 仍有 PENDING task，暂不能释放/注销 |
 | `K_NOT_SUPPORTED` | 当前后端不支持该操作 |
 | `K_NOT_AUTHORIZED` | Segment 或内存权限不足 |
-| `K_RPC_DEADLINE_EXCEEDED` | `TransferSync`/`Wait` 的 `call_status` 超时 |
+| `K_RPC_DEADLINE_EXCEEDED` | `TransferSync`/`Wait` 的 `callStatus` 超时 |
 | `K_RUNTIME_ERROR` | 引擎内部错误 |
 | `K_RDMA_ERROR` | RDMA/UCX 数据面错误 |
 
-逐任务失败不使 `call_status` 变成失败；它体现在 `TransferResult.overall`、`TransferResult.tasks[i].state` 和 `TransferResult.tasks[i].error` 中。只有查询/等待本身失败、超时或引擎不可用才使 `call_status` 非 `K_OK`。`Status` 是调用级错误对象，`TransferState` 是数据面生命周期枚举，两者不是同一层概念。
+逐任务失败不使 `callStatus` 变成失败；它体现在 `TransferResult.overall`、`TransferResult.tasks[i].state` 和 `TransferResult.tasks[i].error` 中。只有查询/等待本身失败、超时或引擎不可用才使 `callStatus` 非 `K_OK`。`Status` 是调用级错误对象，`TransferState` 是数据面生命周期枚举，两者不是同一层概念。
 
 Python 的 `transfer_sync`、`wait` 返回 `TransferResult`；`transfer_async`、`cancel_transfer` 失败时抛 `TransferError`。
 
@@ -853,7 +853,7 @@ Python 的 `transfer_sync`、`wait` 返回 `TransferResult`；`transfer_async`�
 
 推荐接入方式：
 
-1. DataSystem 适配器把对象位置转换成 `SegmentID + target_offset`。
+1. DataSystem 适配器把对象位置转换成 `SegmentID + targetOffset`。
 2. 对象版本、pin、副本选择和对象失效仍留在 DataSystem。
 3. P1 把 Ascend/HIXL 作为 TransferEngine 内部 Transport 接入；DataSystem 不包含 HIXL 头文件。
 4. P2 把 UCX/RDMA 作为另一个内部 Transport 接入；同一份 `Request` 和 `TransferResult` 不变。
@@ -868,7 +868,7 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 1. **统一状态类型**：新 API 已冻结为 `datasystem::Status`/`StatusCode`；现有子项目内部的 `Result`/`ErrorCode` 需要提供一一映射。`Wait` 超时需要稳定的超时错误码；当前暂用 `K_RPC_DEADLINE_EXCEEDED`，P0 实现前应确认是否新增更准确的 transfer timeout 码。
 2. **公共头文件**：新增 `datasystem::transfer` 的 `data_fabric.h`、`segment_service.h`、`transfer_engine.h`、`buffer_manager.h`、`types.h`、`status.h`，并保证旧 `datasystem::TransferEngine` 的头文件不被污染。
 3. **Python 绑定**：确定模块路径、异常层级、`TransferResult` 的构造和 `TransferError.status` 的映射；C++ 重载在 Python 中拆成固定名字，不能靠返回类型分派。
-4. **Segment 适配层**：DataSystem 的 worker/对象位置如何映射成稳定的 `segment_name`，以及 Segment 失效后如何重新打开，需要单独定义。`embedded` 模式还要定义 `SegmentDescProvider` 的 deadline、错误映射、缓存/刷新和 worker RPC 方法。
+4. **Segment 适配层**：DataSystem 的 worker/对象位置如何映射成稳定的 `segmentName`，以及 Segment 失效后如何重新打开，需要单独定义。`embedded` 模式还要定义 `SegmentDescProvider` 的 deadline、错误映射、缓存/刷新和 worker RPC 方法。
 5. **TransferHandle 状态机骨架**：即使 P0 不接数据面，也要有 handle 生命周期、task 下标、状态聚合、超时和取消的空实现/回环实现，避免 P1 接 HIXL 时再改公开语义。特别是 `TransferSync` 的“超时后仍需排空”语义要有可验证的回环实现。
 6. **兼容包装**：现有 `Initialize`、`RegisterMemory`、`TransferSyncRead`、`BatchTransferSyncRead` 保留；新旧 API 的调用关系要明确，避免两套注册表和两套连接缓存。
 7. **BufferManager 与窄接口**：定义 host/device/file/disk allocator 的选择和错误码，明确 `IBufferAllocator`、`ISegmentDirectory`、`ITransportRegistry`、`IAllocatorRegistry` 的接口边界。P0 至少提供 host 内存回环实现，P1 再接 HIXL/NPU。必须验证 `Allocate -> Register -> Unregister -> Free` 的顺序，以及 `LocalBuffer` 先于 `BufferManager` 析构的场景。
@@ -883,15 +883,15 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 2. 公开 API 不暴露 `installTransport`、具体后端类型或后端选择器。
 3. 结果对象统一叫 `TransferResult`。
 4. 同步入口叫 `TransferSync`，异步提交入口叫 `TransferAsync`；Python 对应 `transfer_sync`/`transfer_async`。
-5. `Wait(handle, timeout_ms)` 是唯一的结果查询/等待入口，直接返回 `TransferResult`，不使用 `TransferResult*` 出参。
+5. `Wait(handle, timeoutMs)` 是唯一的结果查询/等待入口，直接返回 `TransferResult`，不使用 `TransferResult*` 出参。
 6. C++/Python 的结果型 API 都返回同一个 `TransferResult`，不按参数拆成多种返回形状。
-7. `Wait` 超时是调用级错误，放在 `result.call_status`；`result.overall`/`result.tasks` 尽可能填充当前快照。调用方必须确认没有 `PENDING` 后复用缓冲区。
+7. `Wait` 超时是调用级错误，放在 `result.callStatus`；`result.overall`/`result.tasks` 尽可能填充当前快照。调用方必须确认没有 `PENDING` 后复用缓冲区。
 8. `TransferAsync` 返回 `Status` 只表示受理；`K_OK` 不代表传输完成。
 9. 公开层不出现 `BatchID`、`AllocateBatch`、`FreeBatch`；Batch 只作为内部调度实现。
 10. 单 task 状态类型命名为 `TransferTaskStatus`，避免和调用级 `Status` 混淆。
-11. C++ 公开函数统一使用大驼峰；字段和 Python 方法使用 snake_case。
+11. C++ 公开函数统一使用大驼峰；公开字段和 API 参数使用小驼峰；Python 方法使用 snake_case，公开字段使用小驼峰。
 12. `Segment` 是 `DataFabric` 级共享概念，不是 TE 私有对象。`DataFabric::OpenSegment`/`CloseSegment`/`GetSegmentInfo` 是唯一公开入口；`SegmentService` 内部负责远端描述符的解码和导入，不公开 `ImportRemoteSegment`。
-13. C++ 支持 `embedded` 控制面模式：通过 `SegmentServiceConfig::segment_desc_provider` 注入宿主实现；此时 SegmentService 不启动自己的控制面 RPC，也不 include worker/brpc/protobuf 类型。`embedded::ExportLocalSegmentDesc` 只作为宿主服务端 adapter 的集成接口。
+13. C++ 支持 `embedded` 控制面模式：通过 `SegmentServiceConfig::segmentDescProvider` 注入宿主实现；此时 SegmentService 不启动自己的控制面 RPC，也不 include worker/brpc/protobuf 类型。`embedded::ExportLocalSegmentDesc` 只作为宿主服务端 adapter 的集成接口。
 14. `TransferEngine` 不提供 GVA 接口，`MapRemoteMemory`/`UnmapRemoteMemory` 从 TE 公共 API 删除。GVA/View/Lease 属于后续 `MemoryEngine`；TE 只接收已经可访问的本地地址。
 15. P0 不实现数据面；P1 只接 Ascend/HIXL；P2 再接 UCX/RDMA；TCP、UB 不改。GVA/直访的 `MemoryEngine` 不在 P0-P2 实现，但保留在同一 `DataFabric` 下扩展。
 16. 不实现 TE 自带的 etcd/Redis/HTTP 中心目录；控制面只支持 `p2p` 和 `embedded` 两种模式。
@@ -905,7 +905,7 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 - C++ 和 Python 都能表达 `DataFabric` 初始化、取得 TE/BufferManager、本地 buffer 注册、Segment 打开/关闭、`TransferSync`/`TransferAsync`、逐任务状态和整体结果。
 - 独立部署可以通过 `fabric.Buffers()` 获取 `BufferManager`，分配 `LocalBuffer` 并注册给 `fabric.Transfer()`；`embedded` 不要求使用 `BufferManager`。
 - 公开 API 中没有 `installTransport`、后端选择器、对象键、protobuf 或 Worker 内部地址。
-- `transport_hint` 默认 `kUnspec`，不设置时由 TransferEngine 选路。
+- `transportHint` 默认 `kUnspec`，不设置时由 TransferEngine 选路。
 - `Wait` 的超时、取消和 `PENDING` 内存安全语义在 C++/Python 中一致。
 - `TransferEngine` 公开 API 不包含业务 buffer 分配/释放接口，也不包含 GVA/View/Lease 接口。
 - 不存在跨模块的 `RuntimeContext`；SegmentService、TransferEngine、MemoryEngine 和 BufferManager 只通过窄接口交互。
@@ -955,11 +955,11 @@ struct BufferOptions {
     BufferKind kind = BufferKind::kHostMemory;
     std::string location = "*";
     Permission permission = Permission::kGlobalReadWrite;
-    TransportType transport_type = TransportType::kUnspec;
-    std::string shm_path;
-    size_t shm_offset = 0;
+    TransportType transportType = TransportType::kUnspec;
+    std::string shmPath;
+    size_t shmOffset = 0;
     bool internal = false;
-    uint64_t global_address = 0;
+    uint64_t globalAddress = 0;
 };
 
 struct SegmentInfo {
@@ -981,13 +981,13 @@ struct Request {
 
     OpCode opcode = OpCode::kRead;
     void *source = nullptr;
-    SegmentID target_id = 0;
-    uint64_t target_offset = 0;
+    SegmentID targetId = 0;
+    uint64_t targetOffset = 0;
     size_t length = 0;
     Priority priority = Priority::kHigh;
-    TransportType transport_hint = TransportType::kUnspec;
-    uint64_t deadline_ns = 0;
-    std::string policy_name;
+    TransportType transportHint = TransportType::kUnspec;
+    uint64_t deadlineNs = 0;
+    std::string policyName;
 };
 
 enum class TransferState {
@@ -1002,14 +1002,14 @@ enum class TransferState {
 
 struct TransferTaskStatus {
     TransferState state = TransferState::kInitial;
-    size_t transferred_bytes = 0;
+    size_t transferredBytes = 0;
     // task 级错误详情；仅失败/超时/取消等状态有意义，其他状态为 K_OK。
     Status error;
 };
 
 struct TransferResult {
     // 调用级结果：只回答“这次 API 调用是否成功”。
-    Status call_status;
+    Status callStatus;
     // 数据面结果：所有 task 的聚合快照。
     TransferTaskStatus overall;
     // 每个 Request 一个快照，顺序与提交顺序一致。
@@ -1075,20 +1075,20 @@ class TransferError(RuntimeError):
 
 @dataclass(frozen=True)
 class SegmentServiceConfig:
-    local_segment_name: str = ""
-    rpc_address: str = ""
-    rpc_port: int = 0
+    localSegmentName: str = ""
+    rpcAddress: str = ""
+    rpcPort: int = 0
     # Python 只使用 p2p，不注入 SegmentDescProvider。
 
 
 @dataclass(frozen=True)
 class EngineConfig:
-    device_name: str = ""
+    deviceName: str = ""
 
 
 @dataclass(frozen=True)
 class DataFabricConfig:
-    segment_service: SegmentServiceConfig = SegmentServiceConfig()
+    segmentService: SegmentServiceConfig = SegmentServiceConfig()
     engine: EngineConfig = EngineConfig()
 
 
@@ -1104,11 +1104,11 @@ class BufferOptions:
     kind: BufferKind = BufferKind.HOST_MEMORY
     location: str = "*"
     permission: Permission = Permission.GLOBAL_READ_WRITE
-    transport_type: TransportType = TransportType.UNSPEC
-    shm_path: str = ""
-    shm_offset: int = 0
+    transportType: TransportType = TransportType.UNSPEC
+    shmPath: str = ""
+    shmOffset: int = 0
     internal: bool = False
-    global_address: int = 0
+    globalAddress: int = 0
 
 
 @dataclass(frozen=True)
@@ -1129,25 +1129,25 @@ class SegmentInfo:
 class Request:
     opcode: RequestOpcode
     source: int
-    target_id: SegmentID
-    target_offset: int
+    targetId: SegmentID
+    targetOffset: int
     length: int
     priority: Priority = Priority.HIGH
-    transport_hint: TransportType = TransportType.UNSPEC
-    deadline_ns: int = 0
-    policy_name: Optional[str] = None
+    transportHint: TransportType = TransportType.UNSPEC
+    deadlineNs: int = 0
+    policyName: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class TransferTaskStatus:
     state: TransferState
-    transferred_bytes: int = 0
+    transferredBytes: int = 0
     error: Optional[Status] = None  # None 等价于 C++ 的 K_OK
 
 
 @dataclass(frozen=True)
 class TransferResult:
-    call_status: Status
+    callStatus: Status
     overall: TransferTaskStatus
     tasks: tuple[TransferTaskStatus, ...]
 ```
