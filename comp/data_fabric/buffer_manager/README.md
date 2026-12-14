@@ -4,8 +4,9 @@ BufferManager 是资源层 facade，负责 host/device/file/disk buffer 的分�
 
 ## 范围
 
-- `BufferKind`、`BufferOptions`、`LocalBuffer`
-- `Allocator` 扩展点和 `AllocatorRegistry`
+- `LocalBufferKind`、`BufferOptions`、`LocalBuffer`
+- `BufferAllocator` 扩展点和 `BufferAllocatorRegistry`
+- host/device/file/disk BufferAllocator 类型、location 和 NUMA 约束
 - `DeviceRegistry` 和设备能力
 - `Allocate -> Register -> Unregister -> Free` 生命周期
 - embedded 模式下直接注册宿主已有 buffer
