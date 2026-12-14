@@ -29,7 +29,7 @@ DataFabric
 | 概念 | 业务含义 |
 | --- | --- |
 | `DataFabric` | 顶层运行时和 composition root。内部装配 Segment 实现、`TransferEngine`、`BufferManager`，并为 `MemoryEngine` 预留装配位置；不向外暴露万能 `RuntimeContext` |
-| `Segment` | 公开的资源域概念，用 `SegmentID` 和 `SegmentInfo` 表示；由 `DataFabric` 内部的 Segment 实现和协议层完成名称解析、描述符、本地 buffer 注册关系和生命周期 |
+| `Segment` | 公开的资源域概念，用 `SegmentID` 和 `SegmentInfo` 表示；由 `DataFabric` 内部的 Segment 实现完成 peer 解析或 storage backend 分派、描述符、本地 buffer 注册关系和生命周期 |
 | `TransferEngine` | 数据搬运 facade。只负责传输执行、状态和取消；不拥有 buffer 注册关系 |
 | `BufferManager` | 底层本地 buffer 分配 facade；覆盖 host/device/file/disk，返回可注册的 `LocalBuffer`，embedded 可不使用 |
 | `MemoryEngine` | 池化内存/受控直接访问 facade；P0 不定义接口，只描述其依赖 Segment 和 `BufferManager` 的位置 |
@@ -38,9 +38,9 @@ DataFabric
 
 ### 1.1 Segment、Segment 描述符和控制面
 
-`Segment` 是 `DataFabric` 向外界发布的“可访问资源域”，不是 TransferEngine 的私有对象。它可以是内存区间，也可以是 file/disk 区间。业务只看到 `SegmentID` 和 `segmentName`，但数据面真正执行 RDMA/HIXL/UCX 传输时，还需要知道对端的地址、长度、设备位置、RPC 地址以及传输协议相关的 key/endpoint。这些控制信息组成 `SegmentDesc`（Segment 描述符）。
+`Segment` 是 `DataFabric` 向外界发布的“可访问资源域”，不是 TransferEngine 的私有对象。它可以是 p2p 对端 DataFabric 的内存资源、文件/磁盘资源，或 OBS/S3 对象资源。业务只看到 `SegmentID` 和 `segmentName`，但数据面真正执行 RDMA/HIXL/UCX 传输时，还需要知道对端的地址、长度、设备位置、RPC 地址以及传输协议相关的 key/endpoint。这些控制信息组成 `SegmentDesc`（Segment 描述符）。
 
-控制面不是数据面，也不是 DataSystem 的对象元数据。它只解决一个问题：**给定一个 `segmentName`，如何找到当前有效的 `SegmentDesc`。** 可以把它理解成一个很小的目录：
+控制面不是数据面，也不是 DataSystem 的对象元数据。对 p2p peer，它解决的是 **给定一个 `ip:port`，如何找到当前有效的 `SegmentDesc`**；对 file/obs/s3，locator 由对应 storage backend 解析并返回描述符。可以把它理解成一个很小的目录：
 
 ```text
 segmentName  ->  SegmentDesc
@@ -48,35 +48,35 @@ segmentName  ->  SegmentDesc
 
 `SegmentDesc` 通常包含：
 
-- Segment 名称、类型（memory/file/disk）、machine id。
-- 对端控制面 RPC 地址。
+- Segment 名称、资源类型（peer memory/file/object/disk）、machine id（p2p peer）。
+- p2p peer 的控制面 RPC 地址；storage backend 的 endpoint、bucket、path 等由 backend 解释。
 - 已注册 buffer 的地址、长度、位置（CPU/HBM/DRAM/SSD 等）。
 - 支持的 Transport 类型。
 - 每种 Transport 的握手信息，例如 RDMA rkey、共享内存路径、Ascend/HIXL endpoint 等。
 
-`segmentName` 是**协议层拥有的 opaque URI**，不是 DataFabric/Segment 核心要拆分的字符串。核心只把完整字符串交给协议层；scheme 和剩余部分都由对应协议处理器解释：
+`segmentName` 是 Segment 的公开定位串，P0 固定为两类语义。DataFabric 核心只做分类，不解释 storage backend 的后续路径：
 
-| URI 示例 | 解析者 | 说明 |
+| 输入示例 | 语义 | 解析者 / 描述符来源 |
 | --- | --- | --- |
-| `file://host/path` | file 协议处理器 | `host`、`path` 由 file 协议层解析 |
-| `obs://bucket/key` | OBS 协议处理器 | `bucket`、`key` 由 OBS 协议层解析 |
-| `s3://bucket/key` | S3 协议处理器 | `bucket`、`key` 由 S3 协议层解析 |
-| `ip:port` / `p2p://host:port` | p2p 协议处理器 | 对端控制面地址 |
+| `ip:port` | 对端 DataFabric peer | 内置 `PeerSegmentResolver`；p2p 模式通过 DataFabric 控制面 RPC 获取描述符 |
+| `file://host/path` | 文件/磁盘后端 | file backend；`host`、`path` 由 backend 解析 |
+| `obs://bucket/key` | OBS 后端 | OBS backend；`bucket`、`key`、认证和 endpoint 由 backend 解析 |
+| `s3://bucket/key` | S3 后端 | S3 backend；`bucket`、`key`、region 和认证由 backend 解析 |
 
-URI 只表达资源定位，不表达底层介质是 SSD、HDD 还是其他存储；介质信息放在 `SegmentDesc` 中。未来新增 OBS、S3 等协议时，不修改 DataFabric 核心和 SegmentService 的解析逻辑，只注册新的 `SegmentProtocol`。
+`p2p` 是控制面模式，不是 URI scheme。P0 的规范写法是 `ip:port`，不把 `p2p://` 作为 Segment 定位串。`file://`、`obs://`、`s3://` 是 storage backend 的资源定位，不是 DataFabric 控制面地址；DataFabric 只按 scheme 分派给对应 backend，后续 authority、path、bucket、key 等全部由 backend 自己管理。新增存储后端时，不修改 DataFabric 核心和 SegmentService 的路径解析逻辑。
 
-控制面只支持两种模式，名称固定为 `p2p` 和 `embedded`：
+peer 控制面只支持两种模式，名称固定为 `p2p` 和 `embedded`：
 
 | 模式 | `DataFabric::OpenSegment(name)` 如何拿到描述符 |
 | --- | --- |
-| `p2p` | 由 p2p 协议处理器解析 `ip:port` 或 `p2p://host:port`，通过 `DataFabric` 内置的控制面 RPC 向对端请求描述符 |
-| `embedded` | 宿主注入 `SegmentDescProvider`，由宿主协议层解析完整 `segmentName`，并通过已有控制面（例如 worker RPC）获取描述符 |
+| `p2p` | `ip:port` 由内置 `PeerSegmentResolver` 解析，通过 `DataFabric` 控制面 RPC 向对端请求描述符；file/obs/s3 仍由 storage backend 处理 |
+| `embedded` | 宿主注入 `SegmentDescProvider`，peer 名称通过已有控制面（例如 worker RPC）获取描述符；storage backend 仍按 scheme 选择 |
 
 控制面不提供 TE 自带的 etcd/Redis/HTTP 中心目录，也不提供 `metadataServers` 配置。中心目录带来的额外部署、运维和一致性成本不在本设计范围内。
 
-在 `p2p` 模式下，本地 Segment 名称通常就是本机控制面地址，例如 `10.0.0.2:22000`，由 p2p 协议处理器解析；`DataFabric` 会启动自己的控制面 RPC。在 `embedded` 模式下，`DataFabric` 不启动控制面 RPC，完全复用宿主的 RPC。
+在 `p2p` 模式下，本地 Segment 名称是本机控制面地址，例如 `10.0.0.2:22000`，由 `PeerSegmentResolver` 解析；`DataFabric` 会启动自己的控制面 RPC。在 `embedded` 模式下，`DataFabric` 不启动控制面 RPC，完全复用宿主的 RPC。
 
-`DataFabric::OpenSegment` 是“按名称获取描述符”的唯一公开路径。`SegmentService` 不拆分 `segmentName`，也不假设 `://` 后面的格式；它把完整字符串交给 `SegmentProtocolRegistry` 或 `SegmentDescProvider`，再把返回的 `SegmentDesc` 注册成 `SegmentID`。`embedded` 模式下，`SegmentDescProvider` 返回描述符 blob 后，由 `DataFabric` 内部完成解码和 Segment 注册；业务层不接触 blob，也不负责导入描述符。
+`DataFabric::OpenSegment` 是“按名称获取描述符”的唯一公开路径。`SegmentService` 只区分 peer locator 和 storage locator：peer 交给 `PeerSegmentResolver` 或 `SegmentDescProvider`，storage locator 交给 `StorageBackendRegistry`；它不解析 backend 的 host、path、bucket 或 key。`embedded` 模式下，`SegmentDescProvider` 返回描述符 blob 后，由 `DataFabric` 内部完成解码和 Segment 注册；业务层不接触 blob，也不负责导入描述符。
 
 DataSystem 已经有对象目录、worker 路由和副本选择，因此 `DataFabric` 的控制面不应重复承担对象语义。DataSystem 只需要把对象位置转换成 `SegmentID + targetOffset`；`segmentName` 如何解析由 `DataFabric::OpenSegment` 或 DataSystem 自己的控制面完成。
 
@@ -93,8 +93,8 @@ class SegmentDescProvider {
 public:
     virtual ~SegmentDescProvider() = default;
 
-    // 返回 versioned、opaque 的 SegmentDesc blob；segmentName 是完整 URI，
-    // 由 provider/协议层解析，DataFabric 不拆分 scheme。
+    // 返回 versioned、opaque 的 SegmentDesc blob；segmentName 是完整 locator，
+    // 由 provider 按宿主控制面获取描述符；storage URI 的后续路径仍由对应 backend 解释。
     // DataFabric 不关心它来自 worker RPC、DataSystem master 还是本地缓存。
     virtual Status GetSegmentDesc(const std::string &segmentName,
                                   std::string *descriptorBlob,
@@ -115,7 +115,7 @@ struct SegmentConfig {
 
 行为约定：
 
-- `segmentDescProvider != nullptr` 时进入 `embedded` 模式：`DataFabric` 不启动内置控制面 RPC；`DataFabric::OpenSegment(name)` 把完整 `segmentName` 传给 `provider->GetSegmentDesc()`，由宿主协议层解析并拿到描述符 blob，随后由 `DataFabric` 内部解码并导入。
+- `segmentDescProvider != nullptr` 时进入 `embedded` 模式：`DataFabric` 不启动内置控制面 RPC；`DataFabric::OpenSegment(name)` 把完整 locator 传给 `provider->GetSegmentDesc()`。peer 名称由宿主通过已有 RPC 获取描述符；storage locator 由宿主 adapter 委托对应 backend 处理。随后由 `DataFabric` 内部解码并导入。
 - 远端描述符的导入是 `DataFabric::OpenSegment` 的内部步骤；公开 API 不包含 `ImportRemoteSegment` 一类的导入函数。
 - worker 侧只需要做两个 adapter：
   - 服务端 adapter：worker RPC handler 调用 adapter-only 的 `ExportLocalSegmentDesc()`，把返回的 blob 放进 worker 自己的 RPC 响应。
@@ -145,15 +145,16 @@ flowchart TB
 
     subgraph INTERNAL["DataFabric 内部实现（具体类）"]
         SS["SegmentService<br/>SegmentRegistry + LocalBufferRegistry"]
-        SPR["SegmentProtocolRegistry<br/>p2p / file / obs / s3"]
+        PSR["PeerSegmentResolver<br/>ip:port / p2p control RPC"]
+        SPR["StorageBackendRegistry<br/>file / obs / s3"]
         TR["TransportRegistry<br/>HIXL / UCX / ..."]
         AR["AllocatorRegistry<br/>allocator 选择"]
         DR["DeviceRegistry<br/>CPU / NPU / NIC"]
     end
 
     subgraph EXT["扩展点（仅这些是接口）"]
-        SDP["SegmentDescProvider<br/>embedded 宿主协议来源"]
-        SP["SegmentProtocol<br/>解析 URI 和描述符"]
+        SDP["SegmentDescProvider<br/>embedded 宿主描述符来源"]
+        SP["SegmentProtocol<br/>storage backend（file / obs / s3）"]
         TP["Transport<br/>HIXL / UCX / ..."]
         AL["Allocator<br/>host / device / file / disk"]
     end
@@ -167,6 +168,7 @@ flowchart TB
     BM --> AR
     BM --> DR
     SS -. 实现 .-> SEG
+    SS --> PSR
     SS --> SPR
     SS --> SDP
     SPR --> SP
@@ -181,8 +183,8 @@ flowchart TB
 - `TransferEngine` 依赖 `SegmentService` 和 `TransportRegistry` 两个具体内部类；它不依赖 `BufferManager`，也不依赖 `MemoryEngine`。
 - `MemoryEngine` 依赖内部 Segment 实现、`BufferManager` 和内部的 pool/mapping 实现；它不直接操作 Transport。
 - `BufferManager` 位于资源层，依赖 `AllocatorRegistry` 和 `DeviceRegistry` 两个具体内部类，是 TE/MemoryEngine 之下的一层；TE 不直接分配 buffer。
-- `SegmentService` 依赖 `SegmentProtocolRegistry` 和可选的 `SegmentDescProvider`；它不解析 URI，只把完整 `segmentName` 交给协议层。
-- `SegmentProtocol` 和 `SegmentDescProvider` 都属于 `SegmentService` 的扩展点，不属于 TE；`embedded` 模式只影响 Segment 描述符来源，不影响数据面接口。
+- `SegmentService` 依赖 `PeerSegmentResolver`、`StorageBackendRegistry` 和可选的 `SegmentDescProvider`；它只区分 peer locator 和 storage locator，不解析 storage backend 的路径。
+- `SegmentProtocol` 只表示 storage backend 扩展点，不处理 `ip:port`；`SegmentDescProvider` 只用于 `embedded` 模式的描述符来源。两者都不属于 TE，也不影响数据面接口。
 - 不存在跨模块共享的 `RuntimeContext` 或 `ResourceRegistry`。
 
 只有真正的扩展点才定义接口；内部协作全部使用具体类或值类型，避免 `Ixxx` 泛滥：
@@ -193,12 +195,13 @@ flowchart TB
 | 对外 facade | `TransferEngine` | 具体类 | 数据搬运、状态、取消 |
 | 对外 facade | `BufferManager` | 具体类 | host/device/file/disk buffer 分配与释放 |
 | 内部实现 | `SegmentService` | 具体类 | Segment 生命周期、描述符、本地 buffer 注册关系 |
-| 内部实现 | `SegmentProtocolRegistry` | 具体类 | 按完整 `segmentName` 选择协议处理器，不拆分 URI |
+| 内部实现 | `PeerSegmentResolver` | 具体类 | 解析 `ip:port`，通过 p2p 控制面获取 DataFabric peer 的描述符 |
+| 内部实现 | `StorageBackendRegistry` | 具体类 | 按 scheme 选择 file/obs/s3 storage backend，不解释后续路径 |
 | 内部实现 | `TransportRegistry` | 具体类 | 选择、创建和回收 Transport |
 | 内部实现 | `AllocatorRegistry` | 具体类 | host/device/file/disk allocator 的注册与选择 |
 | 内部实现 | `DeviceRegistry` | 具体类 | CPU/NPU/NIC 设备发现和 device context |
-| 扩展点 | `SegmentDescProvider` | 接口 | embedded 模式下由宿主协议层获取描述符 |
-| 扩展点 | `SegmentProtocol` | 接口 | 解析 `file://`、`obs://`、`s3://` 等 URI 并返回描述符 |
+| 扩展点 | `SegmentDescProvider` | 接口 | embedded 模式下由宿主控制面获取 peer 描述符 |
+| 扩展点 | `SegmentProtocol` | 接口 | storage backend：解析 `file://`、`obs://`、`s3://` 等 locator 并返回描述符 |
 | 扩展点 | `Transport` | 接口 | HIXL、UCX/RDMA 等数据面后端 |
 | 扩展点 | `Allocator` | 接口 | host/device/file/disk 分配后端 |
 
@@ -513,8 +516,8 @@ if (!st.IsOk()) {
     return st;
 }
 
-// 远端文件 Segment：完整 URI 原样交给 file 协议层；
-// DataFabric 不解析 host/path。
+// 文件 Segment：DataFabric 只按 scheme 分派给 file backend；
+// host/path 由 file backend 自己解析。
 SegmentID fileSegment = 0;
 st = fabric.OpenSegment(&fileSegment,
                         "file://192.168.100.1/path/to/detailed/files");
@@ -604,7 +607,7 @@ buffers.free(hbm)
 
 关键约定：
 
-- `segmentName` 原样传给协议层；`file://host/path` 的 `host`、`path` 由 file 协议处理器解析，DataFabric 不拆分。未来 `obs://bucket/key`、`s3://bucket/key` 由各自协议处理器解析。介质是 SSD 还是其他存储由 Segment 描述符说明，不写进 URI scheme；不使用自造的 `ssd://`。
+- `ip:port` 是 p2p DataFabric peer，由内置 `PeerSegmentResolver` 处理；`file://host/path`、`obs://bucket/key`、`s3://bucket/key` 是 storage backend 定位，DataFabric 只分派 scheme，`host/path`、`bucket/key`、认证和 endpoint 全部由对应 backend 解析。介质是 SSD 还是其他存储由 Segment 描述符说明，不写进 URI scheme；不使用自造的 `ssd://`。
 - `SegmentInfo::Type::kFile` 表示文件资源域，`SegmentInfo::Type::kDisk` 预留给裸块设备或磁盘区间；两者都不表示本地 buffer 类型。
 - 远端 SSD -> HBM 的未来路径可以由 GDS、UCX 或厂商直通 Transport 实现；`transportHint` 只是提示，实际选路以及是否经 host staging 由 TE 内部决定。
 - 写入方向对称：`kWrite` 可以把 HBM、host 或本地 disk-backed buffer 写入文件 Segment。
@@ -626,8 +629,8 @@ struct GetSegmentDescOptions {
     uint64_t deadlineNs = 0;
 };
 
-// embedded 模式下由宿主注入的描述符提供者。segmentName 是完整 URI，
-// 由宿主协议层解析；DataFabric 内部只接收 versioned、opaque 的 blob。
+// embedded 模式下由宿主注入的描述符提供者。segmentName 是完整 locator，
+// peer 名称由宿主控制面获取描述符；DataFabric 内部只接收 versioned、opaque 的 blob。
 class SegmentDescProvider {
 public:
     virtual ~SegmentDescProvider() = default;
@@ -636,8 +639,9 @@ public:
                                   const GetSegmentDescOptions &options) = 0;
 };
 
-// 协议层扩展点。segmentName 是完整 URI，协议处理器自行判断 scheme 和剩余部分；
-// DataFabric/SegmentService 不拆分 file://、obs://、s3:// 等前缀。
+// storage backend 扩展点。只处理 file://、obs://、s3:// 等存储 locator；
+// ip:port 的 p2p peer 由内置 PeerSegmentResolver 处理，不进入这里。
+// DataFabric/SegmentService 只分派 scheme，不解释后续路径。
 class SegmentProtocol {
 public:
     virtual ~SegmentProtocol() = default;
@@ -794,6 +798,8 @@ public:
 - `Wait` 直接返回 `TransferResult`，调用级错误在 `result.callStatus` 中。
 - `TransferSync` 没有返回 handle，因此 `timeoutMs == 0` 不适用，返回 `K_INVALID`；`-1` 表示无限等待，`>0` 表示有界等待并保证返回前排空。
 - 控制面模式由配置隐式选择：未注入 `segmentDescProvider` 时为 `p2p`；注入后为 `embedded`。`embedded` 模式下 `rpcAddress` 必须为空且 `rpcPort == 0`，`p2p` 模式下 `segmentDescProvider` 必须为空；混用返回 `K_INVALID`。
+- `ip:port` 是 p2p peer 的规范写法，由内置 `PeerSegmentResolver` 通过 DataFabric 控制面获取描述符；`p2p` 是模式，不是 URI scheme，P0 不接受 `p2p://` 作为公开 Segment 定位串。
+- `file://`、`obs://`、`s3://` 是 storage backend 定位，由对应 backend 解析 scheme 之后的全部内容；DataFabric 核心不解析 host、path、bucket 或 key。
 - `segmentDescProvider != nullptr` 时进入 `embedded` 模式：`DataFabric::OpenSegment` 通过 provider 获取描述符 blob，并由 `DataFabric` 内部解码和导入；`DataFabric` 不启动内置控制面 RPC。
 - `DataFabric::OpenSegment`/`CloseSegment`/`GetSegmentInfo` 是 Segment 的唯一公开入口；`TransferEngine` 不暴露 Segment 管理接口。
 - `TransferEngine` 不暴露 GVA 映射接口。需要 GVA/View/Lease 时，由后续 `MemoryEngine` 提供，再把得到的本地地址交给 TE。
@@ -820,7 +826,7 @@ Status ExportLocalSegmentDesc(const DataFabric &fabric,
 
 Python 名称沿用 TENT pybind 的风格。C++ 的 `TransferSync`/`TransferAsync` 对应 `transfer_sync`/`transfer_async`。Python 同样不暴露 Batch；`transfer_async` 返回一个 `TransferHandle`，由 Python 对象生命周期管理。
 
-`embedded` 是 C++ 嵌入模式；Python 只使用 `p2p` 模式，不要求实现 `SegmentProtocol` 或 `SegmentDescProvider`。
+`embedded` 是 C++ 嵌入模式；Python 只使用 `p2p` 模式，不要求实现 `SegmentProtocol` 或 `SegmentDescProvider`。Python 的 `open_segment("ip:port")` 走 peer resolver，`open_segment("file://...")`、`open_segment("obs://...")`、`open_segment("s3://...")` 走 storage backend。
 
 ```python
 class LocalBuffer:
@@ -1027,9 +1033,10 @@ Python 的 `transfer_sync`、`wait` 返回 `TransferResult`；`transfer_async`�
 | 对象范围 pin/unpin | 负责 | 只保证请求期间不释放已注册 buffer |
 | 业务 buffer 分配与释放 | 负责；独立部署可由 `BufferManager` 承担 | 不负责，只注册/注销已有 buffer |
 | 副本选择、对象目录 | 负责 | 不负责 |
-| Segment 名称、刷新和失效处理 | 负责对象语义和名称生成 | 内部 Segment 实现只按完整 `segmentName` 打开/关闭并维护描述符 |
-| Segment URI 解析（file/obs/s3） | 由协议层或宿主 adapter 负责 | 不解析，只传递完整 `segmentName` |
-| Segment 描述符传输 | 负责（复用 worker RPC） | 协议层（`SegmentProtocol`/`SegmentDescProvider`）负责解析和获取描述符 |
+| Segment 名称、刷新和失效处理 | 负责对象语义和名称生成 | 内部 Segment 实现按 `segmentName` 打开/关闭并维护描述符 |
+| p2p peer 解析（`ip:port`） | 不负责 | 内置 `PeerSegmentResolver` 通过 DataFabric 控制面获取描述符 |
+| Storage locator 解析（file/obs/s3） | 不负责 | 对应 storage backend 解析 scheme 之后的全部内容 |
+| Segment 描述符传输 | 负责（复用 worker RPC） | `SegmentDescProvider` 负责 peer 描述符；storage backend 负责自身描述符 |
 | 控制面 RPC server | 负责启动、鉴权、生命周期 | `embedded` 模式下 `DataFabric` 不启动 |
 | GVA/View/Lease | 不感知 | 由后续 `MemoryEngine` 提供，TE 不提供 |
 | 传输路径、切片、重试、选路 | 不负责 | `TransferEngine` 负责 |
@@ -1053,7 +1060,7 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 1. **统一状态类型**：公开 API 使用 `datasystem::Status`/`StatusCode`；子项目内部的 `Result`/`ErrorCode` 提供一一映射。`Wait` 超时需要稳定的超时错误码；当前暂用 `K_RPC_DEADLINE_EXCEEDED`，P0 实现前应确认是否新增更准确的 transfer timeout 码。
 2. **公共头文件**：新增 `datasystem::transfer` 的 `data_fabric.h`、`segment.h`、`segment_protocol.h`、`transfer_engine.h`、`buffer_manager.h`、`types.h`、`status.h`，并保证 `datasystem::TransferEngine` 兼容层头文件不被污染。`SegmentService` 只存在于实现内部，不作为公开头文件暴露。
 3. **Python 绑定**：确定模块路径、异常层级、`TransferResult` 的构造和 `TransferError.status` 的映射；C++ 重载在 Python 中拆成固定名字，不能靠返回类型分派。
-4. **Segment 适配层**：DataSystem 的 worker/对象位置如何映射成稳定的 `segmentName`，以及 Segment 失效后如何重新打开，需要单独定义。`segmentName` 必须作为 opaque URI 交给协议层；`file://`、`obs://`、`s3://` 的 scheme 和剩余部分由各自的 `SegmentProtocol` 解析，DataFabric 不拆分。`embedded` 模式还要定义 `SegmentDescProvider` 的 deadline、错误映射、缓存/刷新和 worker RPC 方法。
+4. **Segment 适配层**：DataSystem 的 worker/对象位置如何映射成稳定的 `segmentName`，以及 Segment 失效后如何重新打开，需要单独定义。`ip:port` 表示 DataFabric peer，走 `PeerSegmentResolver`；`file://`、`obs://`、`s3://` 表示 storage backend，scheme 之后的全部内容由 backend 解析。DataFabric 只做 locator 分类，不拆分存储路径。`embedded` 模式还要定义 `SegmentDescProvider` 的 deadline、错误映射、缓存/刷新和 worker RPC 方法。
 5. **TransferHandle 状态机骨架**：即使 P0 不接数据面，也要有 handle 生命周期、task 下标、状态聚合、超时和取消的空实现/回环实现，保证 P1 接 HIXL 时公开语义不变。特别是 `TransferSync` 的“超时后仍需排空”语义要有可验证的回环实现。
 6. **兼容层**：`Initialize`、`RegisterMemory`、`TransferSyncRead`、`BatchTransferSyncRead` 继续可用；兼容层与公开 API 共用同一套注册表和连接缓存。
 7. **BufferManager 与扩展点边界**：定义 host/device/file/disk allocator 的选择和错误码，明确内部具体类 `AllocatorRegistry`、`SegmentRegistry`、`TransportRegistry` 与扩展点 `SegmentProtocol`、`SegmentDescProvider`、`Allocator`、`Transport` 的边界。P0 至少提供 host 内存回环实现，P1 再接 HIXL/NPU。必须验证 `Allocate -> Register -> Unregister -> Free` 的顺序，以及 `LocalBuffer` 先于 `BufferManager` 析构的场景。
@@ -1079,12 +1086,12 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 13. C++ 支持 `embedded` 控制面模式：通过 `SegmentConfig::segmentDescProvider` 注入宿主实现；此时 `DataFabric` 不启动内置控制面 RPC，也不 include worker/brpc/protobuf 类型。`embedded::ExportLocalSegmentDesc` 只作为宿主服务端 adapter 的集成接口。
 14. `TransferEngine` 不提供 GVA 接口；TE 公共 API 不包含 `MapRemoteMemory`/`UnmapRemoteMemory`。GVA/View/Lease 属于 `MemoryEngine`；TE 只接收已经可访问的本地地址。
 15. P0 不实现数据面；P1 接 Ascend/HIXL；P2 接 UCX/RDMA；TCP、UB 保持现状。GVA/直访的 `MemoryEngine` 不在 P0-P2 实现，它在同一 `DataFabric` 下扩展。
-16. 不实现 TE 自带的 etcd/Redis/HTTP 中心目录；控制面只支持 `p2p` 和 `embedded` 两种模式。
+16. 不实现 TE 自带的 etcd/Redis/HTTP 中心目录；peer 控制面只支持 `p2p` 和 `embedded` 两种模式。
 17. `DataFabric` 是唯一 composition root；`DataFabric::Transfer()` 和 `DataFabric::Buffers()` 分别返回 `TransferEngine`/`BufferManager`。不引入跨模块共享的 `RuntimeContext` 或 `ResourceRegistry`；组件之间默认依赖具体内部类，只有 `SegmentProtocol`、`SegmentDescProvider`、`Transport`、`Allocator` 等真正的扩展点使用接口。
 18. `BufferManager` 覆盖 host/device/file/disk，位于资源层，是 TE/MemoryEngine 之下的一层；TE 不直接依赖它。`MemoryEngine` 负责池化、GVA/直访、View/Lease，复用内部 Segment 实现和 `BufferManager`。
 19. `MemoryEngine` 的首批目标场景是 EmbeddingTable、KV cache、模型权重共享、零拷贝推理 I/O、host/device 统一内存池、file-backed 大对象、多租户 View/Lease 和 obmm/memfabric 类直接访问。
 20. 本地 buffer 注册/注销属于 `DataFabric` 的 Segment 管理，不属于 `TransferEngine`。TE 只消费已注册 buffer，不拥有注册关系。
-21. `segmentName` 是 opaque URI；DataFabric/SegmentService 不解析 scheme。`SegmentProtocol` 负责 `file://`、`obs://`、`s3://`、`p2p://` 等协议，新增协议只注册新的协议处理器，不修改核心分支。
+21. `segmentName` 分两类：`ip:port` 表示 p2p DataFabric peer；`file://`、`obs://`、`s3://` 表示 storage backend。`p2p` 是控制面模式，不是 URI scheme。DataFabric/SegmentService 不解析存储路径；`SegmentProtocol` 只用于 storage backend，新增存储后端只注册新的 backend，不修改核心分支。
 
 ## 9. P0 验收标准
 
@@ -1097,8 +1104,8 @@ P0 不是“只画一个接口”，还需要补齐以下基础件：
 - `TransferEngine` 公开 API 不包含业务 buffer 分配/释放接口，也不包含 GVA/View/Lease 接口。
 - DISK 示例同时覆盖本地 `BufferKind::kDisk` 与远端 `SegmentInfo::Type::kFile`（`file://host/path`，文件可位于 SSD），能表达远端 SSD 文件 -> HBM 的 READ；P0 不要求实现文件/GDS 数据面。
 - 不存在跨模块的 `RuntimeContext`；各组件内部使用具体类协作，只有 `SegmentProtocol`、`SegmentDescProvider`、`Transport`、`Allocator` 等扩展点使用接口，不存在 `Ixxx` 泛滥。
-- `segmentName` 对 DataFabric/SegmentService 保持 opaque；`file://`、`obs://`、`s3://` 等 URI 的 scheme 和剩余部分由对应 `SegmentProtocol` 解析，核心不拆分字符串。
-- 可以用 fake `SegmentProtocol` 验证完整 URI 原样传入协议层，并验证新增 `obs://`、`s3://` 协议不需要修改 DataFabric/SegmentService。
+- `ip:port` 不进入 `StorageBackendRegistry`，`file://`、`obs://`、`s3://` 不进入 `PeerSegmentResolver`；DataFabric/SegmentService 不解析 storage locator 的后续路径。
+- 可以用 fake `SegmentProtocol` 验证 `file://`、`obs://`、`s3://` 的后续内容原样传入 backend，并验证新增存储后端不需要修改 DataFabric/SegmentService。
 - DataSystem 业务路径只依赖公开业务 API；`embedded` 服务端 adapter 额外依赖 `transfer/embedded.h`，但不包含 HIXL/UCX 头文件。
 - `embedded` 模式可以用 fake `SegmentDescProvider` 独立测试；业务 API 不暴露描述符导出/导入函数，公共头文件不包含 worker、brpc 或 protobuf 类型。
 - TCP/UB 路径在 P0-P2 中保持现状，不因接入产生调用链变化。
@@ -1153,10 +1160,11 @@ struct BufferOptions {
 };
 
 struct SegmentInfo {
-    // Type 描述资源域形态，不描述 URI scheme；对象存储接入时可新增 kObject。
+    // Type 描述资源域形态，不描述 URI scheme。
     enum class Type {
-        kMemory,  // 内存区间
+        kMemory,  // p2p peer 的内存资源
         kFile,    // 文件资源，例如 file://host/path
+        kObject,  // OBS/S3 等对象资源
         kDisk,    // 裸块设备或磁盘区间
     };
 
@@ -1316,7 +1324,7 @@ class SegmentBuffer:
 
 @dataclass(frozen=True)
 class SegmentInfo:
-    type: str  # "memory" / "file" / "disk"；未来可扩展 object
+    type: str  # "memory" / "file" / "object" / "disk"
     buffers: tuple[SegmentBuffer, ...]
 
 
