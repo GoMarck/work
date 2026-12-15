@@ -10,7 +10,7 @@ DataFabric 为 DRAM、HBM 和 SSD 提供数据搬运能力，并支持跨节点�
 | 2 | [公开接口设计](P0_API设计.md) 第 1～4 章 | 对照 C++ 和 Python 示例，理解读写方向、同步与异步提交、结果和缓冲区复用 |
 | 3 | [FileSegment 与 SSD 空间管理](storage/详细设计.md) 和概要第 3、4 章 | 跟踪同一份 SSD 数据如何由本机和远端读到 HBM，区分选副本与选路径 |
 | 4 | [Buffer 与分配器](buffer/详细设计.md)、[内存发布](segment/详细设计.md)、[MemoryEngine](memory_engine/README.md) | 区分注册、分配、发布、直接访问和回收。结合概要第 5 章阅读设备限制 |
-| 5 | [TransferEngine](transfer_engine/详细设计.md) 和概要第 6、7 章 | 检查混合批次、切片、取消、超时、失败恢复与在途访问 |
+| 5 | [TransferEngine](transfer_engine/详细设计.md)、[Transport 接口契约](transfer_engine/Transport接口契约.md)和概要第 6、7 章 | 对照后端注册、绑定、逐项提交、取消、完成和排空 |
 | 6 | [概要设计](概要设计.md) 第 8～10 章及附录 | 核对独立部署、DataSystem 接入、容量估算与验收指标 |
 
 评审 SSD 接口时，先读[存储设计](storage/详细设计.md)第 1～3 章，再对照[公开接口](P0_API设计.md)第 2、5 章和[概要](概要设计.md)第 3.4 节。其他议题见[待讨论问题](待讨论问题.md)。实现具体后端时可直接跳到对应专题。

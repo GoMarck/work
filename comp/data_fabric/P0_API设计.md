@@ -4,25 +4,25 @@
 
 ## 1. 调用模型
 
-应用通过 `DataFabric` 接入本地内存、打开内存段或取得存储区间。`fabric.Transfer()` 返回同一运行时的 TransferEngine。TE 提供两个提交入口，读写方向由每一项 `Request` 指定。
+应用通过 `DataFabric` 接入本地内存、打开内存段或取得存储区间。`fabric.Transfer()` 返回同一运行时的 TransferEngine。`TransferEngine::Available()` 表示引擎已就绪且有运行中的后端。具体请求是否可达仍须按端点判断。TE 提供两个提交入口，读写方向由每一项 `Request` 指定。
 
 | 操作 | C++ | Python | 返回含义 |
 | --- | --- | --- | --- |
-| 同步提交 | `TransferSync(requests, timeoutMs)` | `transfer_sync(requests, timeoutMs)` | 等待完成并返回逐项结果 |
+| 同步提交 | `TransferSync(requests, timeoutUs)` | `transfer_sync(requests, timeoutUs)` | 等待完成并返回逐项结果 |
 | 异步提交 | `TransferAsync(requests, &handle)` | `transfer_async(requests)` | 返回受理结果，成功时取得句柄 |
-| 查询或等待 | `Wait(handle, timeoutMs)` | `wait(handle, timeoutMs)` | 返回当前批次快照或最终结果 |
+| 查询或等待 | `Wait(handle, timeoutUs)` | `wait(handle, timeoutUs)` | 返回当前批次快照或最终结果 |
 | 取消一项 | `CancelTransfer(handle, taskId)` | `cancel_transfer(handle, taskId)` | 请求停止指定下标的任务，后续仍须检查状态 |
 
 ### 1.1 请求与寻址
 
 `local` 始终是调用进程已登记的 DRAM 或 HBM 起始地址。`READ` 从指定位置读入 `local`，`WRITE` 将 `local` 的内容写到指定位置。`length` 是两端要传输的字节数，必须大于零。
 
-| 目标段 | C++ 构造参数顺序 | `targetOffset` 的含义 |
+| 目标段 | C++ 聚合初始化顺序 | `targetOffset` 的含义 |
 | --- | --- | --- |
-| `MemorySegment` | `opcode, local, targetId, targetOffset, length` | 目标地址域中发布的内存地址，可直接使用成员基址加字节偏移 |
-| `FileSegment` | `opcode, local, targetId, fileId, targetOffset, length` | 指定文件或块设备成员内的字节偏移 |
+| `MemorySegment` | `opcode, local, targetId, targetOffset, length`，可追加 `timeoutUs` | 目标地址域中发布的内存地址，可直接使用成员基址加字节偏移 |
+| `FileSegment` | `opcode, local, targetId, targetOffset, length, timeoutUs, fileId` | 指定文件或块设备成员内的字节偏移 |
 
-`targetId` 是本进程打开或持有的段句柄。文件请求必须指定 `FileID`，内存请求省略该字段。每个请求落在一份有效授权内。一次提交可混合不同方向和介质。跨成员或跨授权的搬运由调用者构造多项请求，保存业务分片与下标的对应关系。
+前五个字段对两种请求相同。`timeoutUs` 默认为 0，`fileId` 位于末尾且默认留空。文件请求可在初始化后单独赋值 `req.fileId`。`targetId` 是本进程打开或持有的段句柄。文件请求必须指定 `FileID`，内存请求省略该字段。每个请求落在一份有效授权内。一次提交可混合不同方向和介质。跨成员或跨授权的搬运由调用者构造多项请求，保存业务分片与下标的对应关系。
 
 ### 1.2 调用前准备
 
@@ -61,16 +61,17 @@ Status StartBatch(TransferEngine &te, const Buffer &hbm, size_t n,
 {
     using Op = Request::OpCode;
     auto *base = static_cast<std::byte *>(hbm.Data());
+    constexpr uint64_t timeoutUs = 5000;
     std::vector<Request> requests{
-        {Op::READ,  base,         mem,   address, n},
-        {Op::READ,  base + n,     files, src, readOffset,  n},
-        {Op::WRITE, base + 2 * n, files, dst, writeOffset, n}
+        {Op::READ,  base,         mem,   address,     n},
+        {Op::READ,  base + n,     files, readOffset,  n, timeoutUs, src},
+        {Op::WRITE, base + 2 * n, files, writeOffset, n, timeoutUs, dst}
     };
     return te.TransferAsync(requests, &handle);
 }
 ```
 
-`StartBatch` 返回成功后，请求数组可以销毁。调用者继续持有目标页、源页和存储位置。下例在业务放弃第 2 项时请求取消，然后等待所有项结束。
+两项文件操作各有 5000 微秒预算，第一项未设单项时限。`StartBatch` 返回成功后，请求数组可以销毁。调用者继续持有目标页、源页和存储位置。下例在业务放弃第 2 项时请求取消，然后等待所有项结束。
 
 ```cpp
 TransferResult FinishBatch(TransferEngine &te, const TransferHandle &handle,
@@ -90,7 +91,7 @@ TransferResult FinishBatch(TransferEngine &te, const TransferHandle &handle,
 
 ### 2.3 Python
 
-Python 使用相同的方向、下标和结果语义。文件成员通过关键字 `fileId` 指定。两个示例分别读取内存和文件。
+Python 使用相同的方向、下标和结果语义。可选字段 `timeoutUs` 和 `fileId` 使用关键字传入。两个示例分别读取内存和文件。
 
 ```python
 def read_sync(te, dst, segment, address, length):
@@ -100,7 +101,7 @@ def read_sync(te, dst, segment, address, length):
 
 def read_async(te, dst, segment, file_id, offset, length):
     req = Request(RequestOpcode.READ, dst.data(), segment, offset, length,
-                  fileId=file_id)
+                  timeoutUs=5000, fileId=file_id)
     handle = te.transfer_async([req])
     return te.wait(handle, -1)
 ```
@@ -116,7 +117,8 @@ TransferResult LoadToHbm(TransferEngine &te, const Buffer &dst,
                          SegmentID segment, FileID fileId,
                          uint64_t offset, size_t length)
 {
-    Request req{Request::OpCode::READ, dst.Data(), segment, fileId, offset, length};
+    Request req{Request::OpCode::READ, dst.Data(), segment, offset, length};
+    req.fileId = fileId;
     return te.TransferSync({req});
 }
 ```
@@ -134,7 +136,7 @@ Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
         return status;
     }
     Request req{Request::OpCode::WRITE, src.Data(), files.Id(),
-                extent.fileId, extent.offset, src.Size()};
+                extent.offset, src.Size(), 0, extent.fileId};
     auto submit = te.TransferAsync({req}, &handle);
     if (!submit.IsOk()) {
         auto release = files.Free(extent);
@@ -171,7 +173,7 @@ Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
 | `INVALID` | 该项校验未通过，未发起访问 | 否 |
 | `COMPLETED` | 所需字节已交付并满足可见性条件 | 否 |
 | `CANCELED` | 取消已完成 | 否 |
-| `TIMEOUT` | 请求截止时间已到且访问已结束 | 否 |
+| `TIMEOUT` | 请求的微秒预算已用尽且访问已结束 | 否 |
 | `FAILED` | 执行失败且访问已结束 | 否 |
 
 `overall.state` 依次按 `FAILED > TIMEOUT > CANCELED > INVALID > PENDING > COMPLETED` 取最高优先级状态，仅全部成功时为 `COMPLETED`。同级取下标最小项的错误。`overall.transferredBytes` 累加各项已确认字节数，同一字节的重试不重复累计。部分字节成功不能作为完整或连续可消费范围的证明。
@@ -180,14 +182,20 @@ Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
 
 ### 3.2 超时和取消
 
-| `timeoutMs` | `TransferSync` | `Wait` |
+`Request::timeoutUs` 是单项传输的相对时限，单位为微秒，0 表示不单独限时。从引擎受理该批次时用本地单调时钟计时。排队、绑定、传输、分片、中转和重试共用预算。跨进程只传递剩余时长，发起方继续执行原时限。Python 拒绝负的单项时限。绑定和后端转换时间单位时均须检查整数溢出。
+
+单项时限先到时，TE 停止派发该项的新操作，并尝试取消已提交操作。访问尚未结束时仍为 `PENDING`，确认结束后报告 `TIMEOUT`。其他项独立推进。请求在时限前已经完成时保留实际结果。剩余预算已耗尽时不得传 0 重新发起一次不限时的操作。
+
+`TransferSync` 和 `Wait` 的参数 `timeoutUs` 以微秒计，从进入本次调用开始计算。单项字段和调用参数作用域不同。例如 `req.timeoutUs = 5000`、`te.Wait(handle, 2000)` 分别表示该项有 5000 微秒传输预算，本次等待的时限为 2000 微秒。若届时仍有未完成项，按下表处理。等待或轮询不会重置单项预算。调用超时与单项超时各自报告，先触发的停止原因决定该项的停止流程。
+
+| `timeoutUs` | `TransferSync` | `Wait` |
 | --- | --- | --- |
 | `-1` | 等待所有项到达终态 | 等待所有项到达终态 |
 | `0` | 参数非法，返回 `K_INVALID` | 立即返回快照，不改变任务 |
 | 正数 | 到期请求取消未完成项，等该批对两端的访问结束再返回 | 到期返回调用超时和可见快照，同时请求取消未完成项 |
 | 小于 `-1` | 参数非法 | 参数非法 |
 
-- 等待超时通过 `callStatus` 返回 `K_RPC_DEADLINE_EXCEEDED`。单项的 `deadlineNs` 为提交进程单调时钟上的绝对截止时间，零表示无限制。跨节点传递剩余预算。
+- 等待超时通过 `callStatus` 返回 `K_RPC_DEADLINE_EXCEEDED`。只发生单项超时且本次等待正常结束时，`callStatus` 成功，超时体现在 `tasks[i]`。
 - 同步调用不交出句柄。超时后的排空时间可能超过指定等待时长。无法保证排空或隔离的路径必须使用安全中转，或在受理该项前拒绝。
 - 异步等待超时后仍可使用同一句柄查询。取消操作按原下标执行，可重复请求。收到取消请求后，已经完成的项仍保持其结果。不能把取消受理、连接断开或设备报错单独当作访问结束证据。
 - 句柄仅可移动。销毁句柄释放调用方的查询引用，引擎继续跟踪已受理的工作。等到所有项结束后再销毁句柄可保留完整结果。对同一句柄的 `Wait` 和 `CancelTransfer` 由调用方串行执行，不同批次可并发。
@@ -203,7 +211,7 @@ Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
 | 访问仍在进行 | 注销、关闭或释放返回 `K_NOT_READY` | 等待占用解除，再重试回收 |
 | 设备或网络错误 | 逐项返回后端错误，如 `K_RDMA_ERROR` | 先检查写入结果是否确定，再决定是否重试 |
 
-`transportHint` 是选路偏好。禁止主机中转等硬约束必须独立校验，无法满足时显式失败。具体约束字段随存储后端设计评审。权限校验失败时停止该项，任何重试都必须重新满足原授权条件。
+TE 按已登记的端点能力、部署约束和可用路径选路。若部署禁止主机中转且没有满足条件的路径，显式失败。权限校验失败时停止该项，任何重试都必须重新满足原授权条件。
 
 ## 5. C++ 类型与签名
 
@@ -222,28 +230,15 @@ using Status = datasystem::Status;
 using SegmentID = uint64_t;
 enum class FileID : uint32_t {};
 
-enum class Priority : uint8_t { kHigh, kMedium, kLow };
-enum class TransportType : int {
-    kUnspec = 0, kRdma = 1, kShm = 3, kGds = 5,
-    kTcp = 7, kAscendDirect = 8, kUb = 11, kHylink = 15
-};
-
 struct Request {
     enum class OpCode { READ, WRITE };
-    Request(OpCode op, void *local, SegmentID id, uint64_t address, size_t length);
-    Request(OpCode op, void *local, SegmentID id, FileID file,
-            uint64_t offset, size_t length);
-
     OpCode opcode;
     void *local;
     SegmentID targetId;
-    std::optional<FileID> fileId;
     uint64_t targetOffset;
     size_t length;
-    Priority priority = Priority::kHigh;
-    TransportType transportHint = TransportType::kUnspec;
-    uint64_t deadlineNs = 0;
-    std::string policyName{};
+    uint64_t timeoutUs = 0;
+    std::optional<FileID> fileId = std::nullopt;
 };
 
 enum class TransferState {
@@ -280,10 +275,10 @@ class TransferEngine {
 public:
     bool Available() const;
     TransferResult TransferSync(const std::vector<Request> &requests,
-                                int64_t timeoutMs = -1);
+                                int64_t timeoutUs = -1);
     Status TransferAsync(const std::vector<Request> &requests,
                          TransferHandle *handle);
-    TransferResult Wait(const TransferHandle &handle, int64_t timeoutMs = -1);
+    TransferResult Wait(const TransferHandle &handle, int64_t timeoutUs = -1);
     Status CancelTransfer(const TransferHandle &handle, size_t taskId);
 private:
     friend class DataFabric;
@@ -375,7 +370,7 @@ public:
 } // namespace datasystem::transfer
 ```
 
-`Buffer` 和 `TransferHandle` 可移动、不可复制。`Request` 是可复制的传输描述，内存构造函数令 `fileId` 为空。`StorageExtent` 的副本共享同一分配身份，复制不会延长分配寿命或增加归还次数。空间管理方核验原分配记录，调用者修改字段不会扩大权限。
+`Buffer` 和 `TransferHandle` 可移动、不可复制。`Request` 是可复制的传输描述，内存请求只需初始化前五个字段。`StorageExtent` 的副本共享同一分配身份，复制不会延长分配寿命或增加归还次数。空间管理方核验原分配记录，调用者修改字段不会扩大权限。
 
 `CreateFileSegment` 取得提供方的本地管理入口，`Id()` 用于本地传输。发布范围由提供方显式授权。`OpenSegment` 返回访问方的本地 `SegmentID`，只能用于打开时绑定的发布实例。`GetSegmentInfo` 按 `kind` 返回当前可见的内存成员或文件成员，成员能力仍受本次授权约束。`CloseSegment` 关闭访问引用，不归还提供方的分配。`FileInfo.allocatable` 表示该成员可受管，不能用作分配凭证。`FileOptions` 的配置边界与持久化扩展见[存储设计](storage/详细设计.md)。
 
@@ -388,23 +383,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional, Sequence
-
-
-class Priority(Enum):
-    HIGH = 0
-    MEDIUM = 1
-    LOW = 2
-
-
-class TransportType(Enum):
-    UNSPEC = 0
-    RDMA = 1
-    SHM = 3
-    GDS = 5
-    TCP = 7
-    ASCEND_DIRECT = 8
-    UB = 11
-    HYLINK = 15
 
 
 class RequestOpcode(Enum):
@@ -448,20 +426,17 @@ class Request:
     targetId: int
     targetOffset: int
     length: int
+    timeoutUs: int = field(default=0, kw_only=True)
     fileId: Optional[int] = field(default=None, kw_only=True)
-    priority: Priority = field(default=Priority.HIGH, kw_only=True)
-    transportHint: TransportType = field(default=TransportType.UNSPEC, kw_only=True)
-    deadlineNs: int = field(default=0, kw_only=True)
-    policyName: str = field(default="", kw_only=True)
 
 
 class TransferEngine:
     def available(self) -> bool: ...
     def transfer_sync(self, requests: Sequence[Request],
-                      timeoutMs: int = -1) -> TransferResult: ...
+                      timeoutUs: int = -1) -> TransferResult: ...
     def transfer_async(self, requests: Sequence[Request]) -> TransferHandle: ...
     def wait(self, handle: TransferHandle,
-             timeoutMs: int = -1) -> TransferResult: ...
+             timeoutUs: int = -1) -> TransferResult: ...
     def cancel_transfer(self, handle: TransferHandle, taskId: int) -> None: ...
 
 
@@ -541,4 +516,4 @@ DataSystem 注入 `SegmentDescProvider`，通过已有的认证通道交换段�
 
 兼容入口 `datasystem::TransferEngine` 与 `datasystem::transfer` 的新接口分开编译。既有注册、单条读取与批量读取由适配器映射到相同的范围校验和传输实现。公开头文件不依赖 DataSystem Worker、RPC 框架或厂商 SDK。C++ 支持独立和嵌入两种控制通道，Python 首期使用独立模式。
 
-进一步阅读[传输执行](transfer_engine/详细设计.md)、[内存登记](buffer/详细设计.md)、[内存发布](segment/详细设计.md)和[存储接入](storage/详细设计.md)。
+进一步阅读[传输执行](transfer_engine/详细设计.md)、[Transport 接口契约](transfer_engine/Transport接口契约.md)、[内存登记](buffer/详细设计.md)、[内存发布](segment/详细设计.md)和[存储接入](storage/详细设计.md)。
