@@ -1,23 +1,28 @@
-# DataFabric 设计目录
+# DataFabric 设计
 
-本目录收敛 DataFabric 顶层设计及其子模块详细设计。对外公开概念和 P0 API 见 `P0_API设计.md`，整体架构与 DataSystem 接入方案见 `概要设计.md`。
+DataFabric 为 DRAM、HBM 和 SSD 提供数据搬运能力，并支持跨节点内存分配与共享。调用方已有目标地址时，使用 TransferEngine 将数据送到指定位置。调用方需要新内存或希望直接访问已有内存时，使用 MemoryEngine。
 
-## 目录
+## 推荐阅读顺序
 
-| 路径 | 内容 |
-| --- | --- |
-| `P0_API设计.md` | DataFabric P0 对外 API（C++/Python），包含 Segment、TransferEngine、BufferManager 的公开契约 |
-| `概要设计.md` | DataFabric 顶层架构、职责边界和 DataSystem 接入方案 |
-| `figures/` | 架构图、生命周期图和远端读取示意图 |
-| `transfer_engine/` | TransferEngine 详细设计：Request、TransferResult、TransferHandle、状态机、选路和 Transport 扩展 |
-| `segment/` | Segment 详细设计：peer/存储定位串、描述符、控制面、注册关系和生命周期 |
-| `memory_engine/` | MemoryEngine 详细设计：池化、GVA、View/Lease 和直访场景 |
-| `buffer_manager/` | BufferManager 详细设计：host/device/file/disk 分配、BufferAllocator 和设备能力 |
+| 顺序 | 文档 | 阅读重点 |
+| --- | --- | --- |
+| 1 | [概要设计](概要设计.md) 第 1、2 章 | 从一次 KV 读取出发，理解宿主、两个引擎与后端的职责 |
+| 2 | [公开接口设计](P0_API设计.md) 第 1～4 章 | 对照 C++ 和 Python 示例，理解读写方向、同步与异步提交、结果和缓冲区复用 |
+| 3 | [存储空间与区间](storage/详细设计.md) 和概要第 3、4 章 | 跟踪同一份 SSD 数据如何由本机和远端读到 HBM，区分选副本与选路径 |
+| 4 | [Buffer 与分配器](buffer/详细设计.md)、[内存发布](segment/详细设计.md)、[MemoryEngine](memory_engine/README.md) | 区分注册、分配、发布、直接访问和回收。结合概要第 5 章阅读设备限制 |
+| 5 | [TransferEngine](transfer_engine/详细设计.md) 和概要第 6、7 章 | 检查混合批次、切片、取消、超时、失败恢复与在途访问 |
+| 6 | [概要设计](概要设计.md) 第 8～10 章及附录 | 核对独立部署、DataSystem 接入、容量估算与验收指标 |
 
-## 层次约定
+首次评审建议先读前两项，再看[待讨论问题](待讨论问题.md)。实现具体后端时可直接跳到对应专题。
 
-- `DataFabric` 是唯一 composition root，负责装配各子模块。
-- `Segment` 是对外资源域概念；Segment 管理实现位于 DataFabric 内部，不作为独立 service 暴露。
-- `TransferEngine`、`MemoryEngine`、`BufferManager` 是 `DataFabric` 下的并列能力。
-- `segmentName` 分两类：`ip:port` 是 DataFabric peer；`file://`、`obs://`、`s3://` 是存储资源，由对应 `StorageResolver` 解析后续内容。
-- 只有真正的扩展点定义接口：`StorageResolver`、`SegmentDescProvider`、`Transport`、`BufferAllocator`；其余内部协作使用具体类。
+## 设计边界
+
+- 内存由 `Buffer` 表示，`MemorySegment` 组织需要一起发布的内存范围。应用可以直接注册自己的 DRAM 或 HBM。
+- `StorageResource` 管理一份存储空间，`StorageExtent` 表示其中一段分配。DataSystem 负责跨节点 SSD 池化、容量调度和数据放置。
+- 每个普通搬运请求至少有一端是本地可用内存。`Request` 记录读写方向，两种介质均通过 `TransferSync` 或 `TransferAsync` 提交。
+- MemoryEngine 负责跨节点内存分配与直接访问。注册内存、对外发布和允许引擎分配容量分别授权。
+- 共享登记表记录身份、访问权限和未结束的使用。一次等待超时不能证明后端已停止访问。
+
+## 文档范围
+
+概要描述目标架构，公开接口设计说明 P0 的接口与验收范围，各模块文档给出实现约束。存储后端、设备直达和跨节点直接访存需要按平台验证。文档中的示例用于设计评审，不代表已经发布的 SDK 能力。
