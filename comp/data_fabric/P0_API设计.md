@@ -13,64 +13,64 @@
 | 查询或等待 | `Wait(handle, timeoutMs)` | `wait(handle, timeoutMs)` | 返回当前批次快照或最终结果 |
 | 取消一项 | `CancelTransfer(handle, taskId)` | `cancel_transfer(handle, taskId)` | 请求停止指定下标的任务，后续仍须检查状态 |
 
-### 1.1 请求的两个端点
+### 1.1 请求与寻址
 
-`local` 始终指调用进程已登记的 DRAM 或 HBM 切片。`range` 是已选定、已授权的内存或存储切片，可以位于本机或远端。两端长度相等且大于零。每个请求只有一个方向。
+`local` 始终是调用进程已登记的 DRAM 或 HBM 起始地址。`READ` 从指定位置读入 `local`，`WRITE` 将 `local` 的内容写到指定位置。`length` 是两端要传输的字节数，必须大于零。
 
-| `opcode` | `range` 的类型 | 数据流 |
+| 目标段 | C++ 构造参数顺序 | `targetOffset` 的含义 |
 | --- | --- | --- |
-| `kRead` | `MemoryRange` | 指定内存 → 本地内存 |
-| `kRead` | `StorageRange` | 指定存储区间 → 本地内存 |
-| `kWrite` | `MemoryRange` | 本地内存 → 指定内存 |
-| `kWrite` | `StorageRange` | 本地内存 → 指定存储区间 |
+| `MemorySegment` | `opcode, local, targetId, targetOffset, length` | 目标地址域中发布的内存地址，可直接使用成员基址加字节偏移 |
+| `FileSegment` | `opcode, local, targetId, fileId, targetOffset, length` | 指定文件或块设备成员内的字节偏移 |
 
-一次提交可包含不同介质和方向。普通搬运不接受两端都是存储或两端都要求第三方执行的组合。一个逻辑对象可由多项组成，由宿主保留其分片与请求下标的对应关系。
+`targetId` 是本进程打开或持有的段句柄。文件请求必须指定 `FileID`，内存请求省略该字段。每个请求落在一份有效授权内。一次提交可混合不同方向和介质。跨成员或跨授权的搬运由调用者构造多项请求，保存业务分片与下标的对应关系。
 
-### 1.2 构造范围
+### 1.2 调用前准备
 
-- **本地内存**。对应用已有的地址调用 `RegisterLocalMemory`，或用 `DataFabric::Allocate` 取得已登记的 `Buffer`。`Slice(offset, length)` 产生轻量切片。切片随原内存失效，不能单独释放。
-- **已发布内存**。`OpenSegment` 打开指定提供者的默认段或命名段。`GetSegmentInfo` 给出可见成员。以段句柄、成员标识、成员代次和相对偏移定位一个范围。打开段的权限和读取其中某个成员的权限分别检查。
-- **存储**。持有分配权的一方从 `StorageResource` 取得 `StorageExtent`。远端使用者通过控制通道取得受限的区间引用。两者都可在授权范围内切片。存储后端负责将引用绑定到文件、持盘服务或块空间。
+- **本地内存。** `RegisterLocalMemory` 登记已有内存，`DataFabric::Allocate` 返回已登记的 `Buffer`。根据 `Data()` 与 `Size()` 确定本次使用的起点和长度。地址必须能在当前设备上下文中唯一定位。
+- **发布段。** `OpenSegment` 打开提供方的默认段或命名段。`GetSegmentInfo` 给出授权可见的成员。内存成员的发布地址用于寻址，不能在访问方直接解引用。文件成员的 `FileID` 由提供方分配。
+- **存储分配。** DataSystem 选定节点和成员。持有管理权的提供方经 `FileSegment::Allocate` 取得 `StorageExtent`。远端访问方只需获得位置和相应授权。打开远端段不授予分配权。
 
-三个切片类型均为请求参数值。`offset` 从当前可用范围的起点算起。若边界为 `N`，应先检查 `offset <= N`，再检查 `length <= N - offset`，同时验证转换到实际地址时不会溢出。构造切片不延长授权，受理前仍需检查并固定原范围。
+调用者在提交前确认业务位置仍有效，并与所有者共同保持两端分配和访问授权有效，直到本次访问结束。构造请求不会延长分配寿命。TE 只按已登记的范围和当前授权执行传输，不能从复用后的数字地址识别调用方原本期望的分配。
 
 ## 2. 调用示例
 
 ### 2.1 同步读取发布的内存
 
-以下 C++ 示例使用第 5 章的声明，省略初始化和命名空间。调用方持有已登记的目标 `dst` 以及有读权限的 `src`，直到调用返回。`callStatus` 表示调用本身能否给出结果，数据是否交付看对应项。
+以下 C++ 示例使用第 5 章的声明，省略初始化和命名空间。`address` 是来源段中已授权的目标地址，`dst` 能容纳 `bytes` 字节。`callStatus` 表示调用状态，数据是否交付看对应项。
 
 ```cpp
-TransferResult ReadIntoBuffer(DataFabric &fabric, const MemoryRange &src,
-                              const Buffer &dst)
+TransferResult ReadIntoBuffer(DataFabric &fabric, SegmentID segment,
+                              uint64_t address, size_t bytes, const Buffer &dst)
 {
-    Request request{Request::OpCode::kRead, dst.Slice(0, src.length), src};
-    return fabric.Transfer().TransferSync({request});
+    Request req{Request::OpCode::READ, dst.Data(), segment, address, bytes};
+    return fabric.Transfer().TransferSync({req});
 }
 ```
 
-若调用状态正常且 `tasks[0].state == TransferState::kCompleted`，目标切片内的数据已按约定可见。业务校验和后续算子同步由调用方完成。
+若调用成功且 `tasks[0].state == TransferState::kCompleted`，指定字节已按约定可见。业务校验和后续算子同步由调用方完成。
 
 ### 2.2 异步提交混合批次
 
-下面的 `hot` 是内存范围，`cold` 可以来自本机或远端 SSD，`reserved` 是私有写入区间。三项分别访问 HBM 的三个不重叠切片，每项长度为 `n`。第三片在提交前已写好且满足可见性要求。调用方提前检查 `n > 0`、`n <= hbm.Size() / 3` 和各范围长度。
+下面的批次从内存读取一页，从 SSD 读取一页，再把第三页写到 SSD 的另一处。三个本地页不重叠，长度均为 `n`。调用方已检查 `0 < n <= hbm.Size() / 3`、各项授权和源数据就绪条件。`readOffset`、`writeOffset` 均从各自文件成员的起点计算。
 
 ```cpp
 Status StartBatch(TransferEngine &te, const Buffer &hbm, size_t n,
-                  MemoryRange hot, StorageRange cold, StorageRange reserved,
-                  TransferHandle &handle)
+                  SegmentID mem, uint64_t address, SegmentID files,
+                  FileID src, uint64_t readOffset, FileID dst,
+                  uint64_t writeOffset, TransferHandle &handle)
 {
     using Op = Request::OpCode;
+    auto *base = static_cast<std::byte *>(hbm.Data());
     std::vector<Request> requests{
-        {Op::kRead,  hbm.Slice(0, n),     hot},
-        {Op::kRead,  hbm.Slice(n, n),     cold},
-        {Op::kWrite, hbm.Slice(2 * n, n), reserved}
+        {Op::READ,  base,         mem,   address, n},
+        {Op::READ,  base + n,     files, src, readOffset,  n},
+        {Op::WRITE, base + 2 * n, files, dst, writeOffset, n}
     };
     return te.TransferAsync(requests, &handle);
 }
 ```
 
-`StartBatch` 返回成功后，请求数组可以销毁。外部缓冲及其所有者仍需保活。调用方可先轮询，再按业务时限决定是否取消某一项。以下代码只演示当业务已放弃第 2 项时如何停止它。
+`StartBatch` 返回成功后，请求数组可以销毁。调用者继续持有目标页、源页和存储位置。下例在业务放弃第 2 项时请求取消，然后等待所有项结束。
 
 ```cpp
 TransferResult FinishBatch(TransferEngine &te, const TransferHandle &handle,
@@ -80,50 +80,75 @@ TransferResult FinishBatch(TransferEngine &te, const TransferHandle &handle,
     if (snapshot.callStatus.IsOk() && abandonCold &&
         snapshot.tasks.at(1).state == TransferState::kPending) {
         auto cancel = te.CancelTransfer(handle, 1);
-        // 即使后端不支持取消，也要继续等待。生产代码应记录取消结果。
-        (void)cancel;
+        (void)cancel;  // 即使取消不受支持，也须等待访问结束。
     }
     return te.Wait(handle, -1);
 }
 ```
 
-`tasks[0]`、`tasks[1]`、`tasks[2]` 分别对应内存读、存储读和存储写。前两项成功后才可把两片作为一个完整输入交给算子。写入完成只证明数据到达约定目标，DataSystem 另行检查版本、校验和持久化条件后发布。
+前两项成功后才能把两页作为完整输入交给算子。第三项成功保证约定字节已写入且对后续约定读取可见。持久化是独立可选能力，普通写成功不承诺掉电可恢复。DataSystem 根据业务版本、校验结果及所需的可靠性条件决定何时发布。
 
 ### 2.3 Python
 
-Python 绑定沿用同一方向、下标和状态语义。`dst` 已注册，`source` 是有界内存或存储切片。两段示例为独立调用。
+Python 使用相同的方向、下标和结果语义。文件成员通过关键字 `fileId` 指定。两个示例分别读取内存和文件。
 
 ```python
-def read_sync(te, dst, source):
-    req = Request(RequestOpcode.READ, dst.slice(0, source.length), source)
+def read_sync(te, dst, segment, address, length):
+    req = Request(RequestOpcode.READ, dst.data(), segment, address, length)
     return te.transfer_sync([req])
 
 
-def read_async(te, dst, source):
-    req = Request(RequestOpcode.READ, dst.slice(0, source.length), source)
+def read_async(te, dst, segment, file_id, offset, length):
+    req = Request(RequestOpcode.READ, dst.data(), segment, offset, length,
+                  fileId=file_id)
     handle = te.transfer_async([req])
     return te.wait(handle, -1)
 ```
 
-控制操作失败时抛出 `TransferError`，从 `error.status` 获取状态。`transfer_sync` 和 `wait` 返回 `TransferResult`。先检查 `result.callStatus.is_ok()`，再逐项检查 `result.tasks[i].state`。异步期间绑定层保留它接收的 Python 缓冲对象。用裸地址注册时，调用方负责保持实际分配存活。
+控制操作失败时抛出 `TransferError`，从 `error.status` 获取状态。先检查 `result.callStatus.is_ok()`，再逐项检查 `result.tasks[i].state`。传入的地址为整数，调用者须保持实际内存及其所有者存活。若异步等待提早返回，调用者应保留句柄以便继续查询。
 
 ### 2.4 本机与远端 SSD 回读
 
-调用方先从选定的 `StorageExtent` 取得授权切片。下面的 `src` 既可以来自本地文件，也可以由远端持盘服务或共享存储授权。两种来源使用相同的调用形式，后端按位置选择实际执行路径。
+同一调用形式可从本机文件、远端私有 SSD、共享文件或块设备读取。`offset` 已包含分配在成员内的起点，访问子区间时只叠加一次相对偏移。
 
 ```cpp
-TransferResult LoadToHbm(TransferEngine &te, const StorageRange &src,
-                         const Buffer &hbm, size_t pageOffset)
+TransferResult LoadToHbm(TransferEngine &te, const Buffer &dst,
+                         SegmentID segment, FileID fileId,
+                         uint64_t offset, size_t length)
 {
-    Request req{Request::OpCode::kRead,
-                hbm.Slice(pageOffset, src.length), src};
+    Request req{Request::OpCode::READ, dst.Data(), segment, fileId, offset, length};
     return te.TransferSync({req});
 }
 ```
 
-写回时将方向设为 `kWrite`，`local` 指向数据已就绪的本地切片，`range` 必须来自允许写入的私有预留区间。位置与权限的取得过程见[存储空间与区间](storage/详细设计.md)。
+### 2.5 提供方预留与写入
 
-### 2.5 DataSystem 接入
+以下示例运行在持有分配权的一侧。调用者提供已就绪的源数据和空的输出对象，在提交前取得分配。`TransferAsync` 若拒绝整批，提供方可立即归还本次预留。若归还失败，调用者保留 `extent` 并处理该错误。
+
+```cpp
+Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
+                  const Buffer &src, StorageExtent &extent, TransferHandle &handle)
+{
+    auto status = files.Allocate(fileId, src.Size(), &extent);
+    if (!status.IsOk()) {
+        return status;
+    }
+    Request req{Request::OpCode::WRITE, src.Data(), files.Id(),
+                extent.fileId, extent.offset, src.Size()};
+    auto submit = te.TransferAsync({req}, &handle);
+    if (!submit.IsOk()) {
+        auto release = files.Free(extent);
+        if (!release.IsOk()) {
+            return release;
+        }
+    }
+    return submit;
+}
+```
+
+成功受理后，调用者保留源和分配，用 `Wait` 检查对应项。写入成功的区间可继续持有并发布。失败时，调用者确认旧访问均已结束且区间未发布后，再由提供方归还。远端写入仍由持有分配权的一侧预留，写入方只接收位置和访问授权，见[存储设计](storage/详细设计.md)第 3 章。
+
+### 2.6 DataSystem 接入
 
 一次批量获取可包含多个 key，每个 key 可能需要多片 HBM。适配器先选定版本和位置，按每个目标页构造请求，并保存 `请求下标 → key、分片、目标页`。TE 可以按路径合批，但只按原请求下标返回结果。缺片时，适配器只重选失败位置，保留已经安全交付的其他分片。整组需要完整性校验时，校验通过后再交付。
 
@@ -139,7 +164,7 @@ TransferResult LoadToHbm(TransferEngine &te, const StorageRange &src,
 
 空数组、无效的引擎或输出句柄引起整批拒绝。异步提交失败时不生成可用句柄，不保留该批的访问。同步提交在受理前失败时返回非成功的 `callStatus` 和空 `tasks`。已受理批次中，单项越界、过期、权限不足或路径不可用按项报告，其余独立请求可以继续。无顺序保证的目标重叠写在提交前拒绝。
 
-| 状态 | 含义 | 该请求能否再访问调用方内存 |
+| 状态 | 含义 | 该请求能否继续访问端点 |
 | --- | --- | --- |
 | `INITIAL` | 受理过程中的初始状态，查询不返回此状态的单项 | 尚未提交 |
 | `PENDING` | 排队、执行中或正在确认访问结束 | 可能 |
@@ -151,7 +176,7 @@ TransferResult LoadToHbm(TransferEngine &te, const StorageRange &src,
 
 `overall.state` 依次按 `FAILED > TIMEOUT > CANCELED > INVALID > PENDING > COMPLETED` 取最高优先级状态，仅全部成功时为 `COMPLETED`。同级取下标最小项的错误。`overall.transferredBytes` 累加各项已确认字节数，同一字节的重试不重复累计。部分字节成功不能作为完整或连续可消费范围的证明。
 
-**复用条件按范围判断。** 某项终态仅证明该项对调用方内存的访问已结束。若其他请求、视图或外部消费流仍在访问同一范围，仍须等待。注销、释放和关闭操作遇到未结束的占用时返回 `K_NOT_READY`。
+**复用由所有者判断。** 终态表明该项已停止访问两端。TE 不分配、释放或自动归还业务空间。调用方与提供方还须确认其他请求、视图和外部消费流已结束。空间管理方在仍有占用时对归还或注销返回 `K_NOT_READY`。
 
 ### 3.2 超时和取消
 
@@ -159,7 +184,7 @@ TransferResult LoadToHbm(TransferEngine &te, const StorageRange &src,
 | --- | --- | --- |
 | `-1` | 等待所有项到达终态 | 等待所有项到达终态 |
 | `0` | 参数非法，返回 `K_INVALID` | 立即返回快照，不改变任务 |
-| 正数 | 到期请求取消未完成项，等调用方内存排空再返回 | 到期返回调用超时和可见快照，同时请求取消未完成项 |
+| 正数 | 到期请求取消未完成项，等该批对两端的访问结束再返回 | 到期返回调用超时和可见快照，同时请求取消未完成项 |
 | 小于 `-1` | 参数非法 | 参数非法 |
 
 - 等待超时通过 `callStatus` 返回 `K_RPC_DEADLINE_EXCEEDED`。单项的 `deadlineNs` 为提交进程单调时钟上的绝对截止时间，零表示无限制。跨节点传递剩余预算。
@@ -172,7 +197,7 @@ TransferResult LoadToHbm(TransferEngine &te, const StorageRange &src,
 | 条件 | 返回位置 | 调用方处理 |
 | --- | --- | --- |
 | 非法批次或句柄 | 控制操作的 `Status` 或 `callStatus` | 修正参数。查询失败时不能据此释放旧批次 |
-| 单项长度不匹配、越界 | `tasks[i]` 为 `INVALID`，错误为 `K_INVALID` | 检查起点、长度和目标布局 |
+| 长度为零、越界或 `FileID` 与段类型不匹配 | `tasks[i]` 为 `INVALID`，错误为 `K_INVALID` | 检查起点、长度和目标布局 |
 | 已选位置过期或被撤销 | 逐项返回失效原因 | 宿主刷新同版本位置和权限，确认旧尝试结束后再提交 |
 | 请求要求的路径不可用 | `tasks[i]` 为 `FAILED`，错误为 `K_NOT_SUPPORTED` | 调用方决定是否放宽条件或更换位置 |
 | 访问仍在进行 | 注销、关闭或释放返回 `K_NOT_READY` | 等待占用解除，再重试回收 |
@@ -182,19 +207,20 @@ TransferResult LoadToHbm(TransferEngine &te, const StorageRange &src,
 
 ## 5. C++ 类型与签名
 
-以下为 C++17 接口声明。`Status` 使用 `datasystem::Status`。代码展示传输契约和接入所需的类型，省略运行时配置、构造实现及后端私有字段。第 2、7 章的片段使用同一命名空间。范围中的本地标识由当前运行时解释，不能作为跨进程凭证。
+以下为 C++17 接口声明。`Status` 使用 `datasystem::Status`。代码展示传输契约和接入所需的类型，省略运行时配置、构造实现及后端私有字段。第 2、7 章的片段使用同一命名空间。本地句柄由当前运行时解释，不能作为跨进程凭证。
 
 ```cpp
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <variant>
+#include <optional>
 #include <vector>
 
 namespace datasystem::transfer {
 using Status = datasystem::Status;
 using SegmentID = uint64_t;
+enum class FileID : uint32_t {};
 
 enum class Priority : uint8_t { kHigh, kMedium, kLow };
 enum class TransportType : int {
@@ -202,27 +228,18 @@ enum class TransportType : int {
     kTcp = 7, kAscendDirect = 8, kUb = 11, kHylink = 15
 };
 
-struct BufferView {
-    uint64_t bufferId, generation;
-    size_t offset, length;
-};
-
-struct MemoryRange {
-    SegmentID segment;
-    uint64_t bufferId, generation;
-    size_t offset, length;
-};
-
-struct StorageRange {
-    uint64_t accessId, generation;
-    size_t offset, length;
-};
-
 struct Request {
-    enum class OpCode { kRead, kWrite };
+    enum class OpCode { READ, WRITE };
+    Request(OpCode op, void *local, SegmentID id, uint64_t address, size_t length);
+    Request(OpCode op, void *local, SegmentID id, FileID file,
+            uint64_t offset, size_t length);
+
     OpCode opcode;
-    BufferView local;
-    std::variant<MemoryRange, StorageRange> range;
+    void *local;
+    SegmentID targetId;
+    std::optional<FileID> fileId;
+    uint64_t targetOffset;
+    size_t length;
     Priority priority = Priority::kHigh;
     TransportType transportHint = TransportType::kUnspec;
     uint64_t deadlineNs = 0;
@@ -284,7 +301,6 @@ public:
     Buffer &operator=(const Buffer &) = delete;
     void *Data() const;
     size_t Size() const;
-    BufferView Slice(size_t offset, size_t length) const;
 private:
     friend class DataFabric;
     struct State;
@@ -296,13 +312,46 @@ struct BufferOptions {
     int32_t numaNode = -1;
 };
 
+struct FileOptions;  // 后端配置、权限、受管边界与分配约束
+
+struct FileInfo {
+    FileID fileId;
+    bool readable, writable, allocatable, supportsPersistence;
+    uint64_t capacity, alignment;
+    std::optional<uint64_t> freeBytes, maxFreeExtent;
+};
+
+struct StorageExtent {
+    FileID fileId;
+    uint64_t offset, length, allocatedSize;
+private:
+    friend class FileSegment;
+    uint64_t allocationId_, generation_;  // 由原分配方核验
+};
+
+class FileSegment {
+public:
+    SegmentID Id() const;
+    Status RegisterFile(const FileOptions &options, FileID *out);
+    Status GetFileInfo(FileID fileId, FileInfo *out) const;
+    Status UnregisterFile(FileID fileId);
+    Status Allocate(FileID fileId, uint64_t bytes, StorageExtent *out);
+    Status Free(const StorageExtent &extent);
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
 struct SegmentInfo {
+    enum class Kind { Memory, File };
     struct Member {
-        uint64_t bufferId, generation;
+        uint64_t address;
         size_t length;
         std::string location;
     };
+    Kind kind;
     std::vector<Member> buffers;
+    std::vector<FileInfo> files;
 };
 
 class DataFabric {
@@ -317,6 +366,7 @@ public:
     Status Free(Buffer *buffer);
     Status RegisterLocalMemory(void *addr, size_t size, Buffer *out);
     Status UnregisterLocalMemory(Buffer *buffer);
+    Status CreateFileSegment(const std::string &name, FileSegment *out);
     Status OpenSegment(SegmentID *out, const std::string &peer,
                        const std::string &name = {});
     Status GetSegmentInfo(SegmentID segment, SegmentInfo *out);
@@ -325,17 +375,19 @@ public:
 } // namespace datasystem::transfer
 ```
 
-`Buffer` 和 `TransferHandle` 是可移动、不可复制的句柄。`Buffer` 按取得方式显式注销或归还。`BufferView`、`MemoryRange`、`StorageRange` 是值类型。引擎按当前运行时的登记记录校验字段，手工更改字段不会扩大权限。`SegmentID` 仅在打开时绑定的提供者实例和段代次内有效。`accessId` 指向本地已验证的区间授权。内存发布、存储导入和 ME 分配操作见各专题。插件 ABI 与调用方接口独立管理。
+`Buffer` 和 `TransferHandle` 可移动、不可复制。`Request` 是可复制的传输描述，内存构造函数令 `fileId` 为空。`StorageExtent` 的副本共享同一分配身份，复制不会延长分配寿命或增加归还次数。空间管理方核验原分配记录，调用者修改字段不会扩大权限。
+
+`CreateFileSegment` 取得提供方的本地管理入口，`Id()` 用于本地传输。发布范围由提供方显式授权。`OpenSegment` 返回访问方的本地 `SegmentID`，只能用于打开时绑定的发布实例。`GetSegmentInfo` 按 `kind` 返回当前可见的内存成员或文件成员，成员能力仍受本次授权约束。`CloseSegment` 关闭访问引用，不归还提供方的分配。`FileInfo.allocatable` 表示该成员可受管，不能用作分配凭证。`FileOptions` 的配置边界与持久化扩展见[存储设计](storage/详细设计.md)。
 
 ## 6. Python 签名
 
-以下使用类型声明表示 Python 绑定。省略状态对象及各设备后端的实现。方向与 C++ 枚举一一对应，状态、结果和范围字段同名。Python 的 `TransferHandle` 由 `transfer_async` 返回。
+以下使用类型声明表示 Python 绑定。省略状态对象及各设备后端的实现。方向与 C++ 枚举一一对应，状态、结果与寻址字段同名。Python 的 `TransferHandle` 由 `transfer_async` 返回。
 
 ```python
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Sequence, Union
+from typing import Optional, Sequence
 
 
 class Priority(Enum):
@@ -387,18 +439,20 @@ class TransferResult:
 class Buffer:
     def data(self) -> int: ...
     def size(self) -> int: ...
-    def slice(self, offset: int, length: int) -> BufferView: ...
 
 
 @dataclass(frozen=True)
 class Request:
     opcode: RequestOpcode
-    local: BufferView
-    range: Union[MemoryRange, StorageRange]
-    priority: Priority = Priority.HIGH
-    transportHint: TransportType = TransportType.UNSPEC
-    deadlineNs: int = 0
-    policyName: str = ""
+    local: int
+    targetId: int
+    targetOffset: int
+    length: int
+    fileId: Optional[int] = field(default=None, kw_only=True)
+    priority: Priority = field(default=Priority.HIGH, kw_only=True)
+    transportHint: TransportType = field(default=TransportType.UNSPEC, kw_only=True)
+    deadlineNs: int = field(default=0, kw_only=True)
+    policyName: str = field(default="", kw_only=True)
 
 
 class TransferEngine:
@@ -411,12 +465,41 @@ class TransferEngine:
     def cancel_transfer(self, handle: TransferHandle, taskId: int) -> None: ...
 
 
+class FileInfo:
+    fileId: int
+    readable: bool
+    writable: bool
+    allocatable: bool
+    supportsPersistence: bool
+    capacity: int
+    alignment: int
+    freeBytes: Optional[int]
+    maxFreeExtent: Optional[int]
+
+
+class StorageExtent:
+    fileId: int
+    offset: int
+    length: int
+    allocatedSize: int
+
+
+class FileSegment:
+    def id(self) -> int: ...
+    def register_file(self, options: FileOptions) -> int: ...
+    def get_file_info(self, fileId: int) -> FileInfo: ...
+    def unregister_file(self, fileId: int) -> None: ...
+    def allocate(self, fileId: int, size: int) -> StorageExtent: ...
+    def free(self, extent: StorageExtent) -> None: ...
+
+
 class DataFabric:
     def transfer(self) -> TransferEngine: ...
     def allocate(self, size: int, options: BufferOptions) -> Buffer: ...
     def free(self, buffer: Buffer) -> None: ...
     def register_local_memory(self, addr: int, size: int) -> Buffer: ...
     def unregister_local_memory(self, buffer: Buffer) -> None: ...
+    def create_file_segment(self, name: str) -> FileSegment: ...
     def open_segment(self, peer: str, name: str = "") -> int: ...
     def get_segment_info(self, segment: int) -> SegmentInfo: ...
     def close_segment(self, segment: int) -> None: ...
@@ -428,30 +511,30 @@ class DataFabric:
 
 ### 7.1 独立部署
 
-提供方在内置控制通道监听，显式发布允许访问的内存范围。访问方通过控制地址和可选的段名打开内存段。读取多个成员时先取得 `SegmentInfo`，按稳定的 `bufferId` 选择成员，持有段引用直到所有访问结束。
+提供方通过内置控制通道发布获准访问的成员。访问方按控制地址和段名打开段并查询 `SegmentInfo`，持有段引用直到所有访问结束。读取内存成员时，调用方先检查 `offset <= member.length`、`bytes <= member.length - offset` 和地址加法不会溢出，再使用已发布的地址。
 
 ```cpp
 TransferResult ReadMember(TransferEngine &te, SegmentID segment,
                           const SegmentInfo::Member &member,
                           size_t offset, size_t bytes, const Buffer &dst)
 {
-    MemoryRange range{segment, member.bufferId, member.generation, offset, bytes};
-    Request req{Request::OpCode::kRead, dst.Slice(0, bytes), range};
+    Request req{Request::OpCode::READ, dst.Data(), segment,
+                member.address + offset, bytes};
     return te.TransferSync({req});
 }
 ```
 
 ### 7.2 嵌入 Worker
 
-DataSystem 适配器注入 `SegmentDescProvider`。在已验证的调用者上下文中，提供方按指定段名导出授权描述，使用方经 Worker RPC 取回描述并交给 DataFabric 校验。请求中只携带本地句柄和有界范围，Worker 对象键、访问凭据和 RPC 消息不进入传输接口。
+DataSystem 注入 `SegmentDescProvider`，通过已有的认证通道交换段身份、成员和授权。对象键、版本和 RPC 消息由 Worker 管理。源位置变更后，由 DataSystem 先取得新位置和授权，再构造新请求。
 
-存储访问按同样的权限原则接入。调用方通过本地资源或宿主控制通道取得区间引用，再生成 `StorageRange`。提供方校验资源、分配代次、权限与范围，并负责保持底层区间有效。设备或文件的打开参数留在提供方及其后端内。
+远端分配由 DataSystem 协调，持盘方选定成员并调用 `Allocate`。访问者通过 `OpenSegment` 获得段句柄后，按获准的 `FileID` 和位置提交。持盘方控制分配生命周期，后端自行管理本地文件句柄、设备上下文和队列。
 
 ## 8. 接入和验收范围
 
 | 阶段 | 验收要求 |
 | --- | --- |
-| P0 | 主机内存回环。覆盖独立运行和宿主注入控制通道、范围检查、句柄移动和销毁、逐项结果、取消与排空。通过模拟存储引用验证请求表达和不支持路径的错误 |
+| P0 | 主机内存回环。覆盖独立运行和宿主注入控制通道、范围检查、句柄移动和销毁、逐项结果、取消与排空。通过模拟 FileSegment 验证同偏移不同成员、成员缺失、权限与不支持路径的错误 |
 | P1 | 接入 Ascend/HIXL，验证目标地址、设备上下文、注册复用和失败后的安全回收 |
 | P2 | 接入 UCX/RDMA，沿用相同请求与结果语义。TCP、UB 现网路径在 P0～P2 内保持不变 |
 | 存储和直接访存专项 | 在目标环境分别验证文件、跨 Worker 回读、设备直达与 ME 视图。P0 回环通过不能作为硬件能力证明 |

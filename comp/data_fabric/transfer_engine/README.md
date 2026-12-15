@@ -3,5 +3,5 @@
 TransferEngine 负责在本地 DRAM 或 HBM 与选定的内存或存储范围之间搬运数据。`TransferSync` 和 `TransferAsync` 接收相同的请求列表，按原下标返回每项结果。异步调用使用 `Wait` 和 `CancelTransfer` 管理进度。
 
 - [公开接口设计](../P0_API设计.md)给出 C++ 与 Python 类型、示例和状态语义。
-- [执行与后端设计](详细设计.md)说明受理、选路、切片、完成和回收。
+- [执行与后端设计](详细设计.md)说明受理、选路、分片、完成和访问结束条件。
 - [存储设计](../storage/详细设计.md)说明本机与远端 SSD 读入 HBM 的路径。
