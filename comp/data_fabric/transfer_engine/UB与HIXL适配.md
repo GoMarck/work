@@ -11,22 +11,24 @@
 | A 的远端内存 | `remote` | `0x10020000` | 256 KiB | 32 KiB | `0x10028000` |
 | B 的本地内存 | `local` | `0x20000000` | 128 KiB | 4 KiB | `0x20001000` |
 
-A 的物理登记从 `0x10000000` 开始。A 通过 `Bind(&published, &exportData)` 取得后端描述，再由控制面按授权分发。B 使用经过验证的元数据建立远端记录 `remote`，从本地登记记录取得 `local`。B 的一次读取使用如下操作，初查时尚未分配尝试编号。
+A 的物理登记从 `0x10000000` 开始。A 通过 `RegisterBuffer(published, &exportData)` 取得后端描述，再由控制面按授权分发。B 使用经过验证的元数据建立远端记录 `remote`，从本地登记记录取得 `local`。B 的一次读取使用如下操作，初查时尚未分配尝试编号。
 
 ```text
-Operation op{Request::OpCode::READ, &local, 4096, &remote, 32768, 65536}
+Operation op{Request::OpCode::READ, local, 4096, remote, 32768, 65536}
 op.allowHostStaging = false
-Query(op, &limits)
-Bind(&remote)                      首次导入 A 的访问描述
-Bind(&local)                       首次引用 B 的登记
-Query(op, &limits)                 初查资料不足或布局变更时复核
+Query(op, limits)
+RegisterBuffer(remote)             首次导入 A 的访问描述
+RegisterBuffer(local)              首次引用 B 的登记
+Query(op, limits)                  初查资料不足或布局变更时复核
 op.attemptId = 71
 op.timeoutUs = 5000                此时剩余的微秒预算
-Submit(&op, 1, &accepted)
-Poll(out, capacity, &count)        成功时交付 {71, K_OK, 65536, PREFIX}
+Submit({op}, accepted)             调用成功后再检查 accepted[0]
+Poll(maxCount, out)                通过 out.size() 判断交付条数
 ```
 
-上述流程假定设备支持 64 KiB 操作且禁止额外主机中转。已绑定的描述可直接复用。`Bind` 返回 `K_NOT_READY` 时，继续推进其他操作，稍后用原记录复查。`Submit` 逐项返回 `K_OK` 后才等待对应终态。TE 持有描述和实际访问引用，后端在派发前确认连接覆盖当前登记。
+以上为成功路径的调用顺序，假定设备支持 64 KiB 操作且禁止额外主机中转。每次调用均检查 `Status`。已注册的描述可直接复用。注册返回 `K_NOT_READY` 时先推进其他操作，稍后用原记录复查。`Submit` 调用成功且 `accepted[0].IsOk()` 时才等待尝试 71 的终态。`Poll` 可能先返回空列表或其他尝试的结果。读成功时对应记录为 `{71, Status::OK(), 65536, PREFIX}`。
+
+TE 持有描述和实际访问引用，后端在派发前确认连接覆盖当前登记。停止使用记录时分别调用 `UnregisterBuffer(remote)` 和 `UnregisterBuffer(local)`。UB 与 HIXL 复用文件注册、注销的默认实现，在 `Query` 发现文件目标时返回 `K_NOT_SUPPORTED`。
 
 ### 1.1 地址和方向换算
 
@@ -34,28 +36,28 @@ Poll(out, capacity, &count)        成功时交付 {71, K_OK, 65536, PREFIX}
 
 ```cpp
 namespace datasystem::transfer::backend {
-StatusCode MapPeerMemory(const Operation &op, bool &read,
+Status MapPeerMemory(const Operation &op, bool &read,
                          uint64_t &localAddr, uint64_t &remoteAddr)
 {
-    const auto *target = std::get_if<const BufferDesc *>(&op.target);
-    if (!target) {
-        return K_NOT_SUPPORTED;
+    using Memory = std::reference_wrapper<const BufferDesc>;
+    if (!std::holds_alternative<Memory>(op.target)) {
+        return Status(K_NOT_SUPPORTED, "Peer transfer requires a memory target");
     }
-    if (!op.local || !*target || op.length == 0 || !op.local->local) {
-        return K_INVALID;
+    const auto &local = op.local.get();
+    const auto &remote = std::get<Memory>(op.target).get();
+    if (op.length == 0 || !local.local) {
+        return Status(K_INVALID, "Expected a local buffer and a nonzero length");
     }
-    const auto &local = *op.local;
-    const auto &remote = **target;
     if (remote.local) {
-        return K_NOT_SUPPORTED;
+        return Status(K_NOT_SUPPORTED, "Expected a remote buffer");
     }
     if (op.opcode != Request::OpCode::READ && op.opcode != Request::OpCode::WRITE) {
-        return K_INVALID;
+        return Status(K_INVALID, "Invalid transfer opcode");
     }
     read = op.opcode == Request::OpCode::READ;
     if (read ? (!remote.readable || !local.writable)
              : (!local.readable || !remote.writable)) {
-        return K_NOT_AUTHORIZED;
+        return Status(K_NOT_AUTHORIZED, "Buffer permissions reject this direction");
     }
     auto fits = [&](const BufferDesc &buffer, uint64_t offset) {
         return offset <= buffer.length && op.length <= buffer.length - offset &&
@@ -63,11 +65,11 @@ StatusCode MapPeerMemory(const Operation &op, bool &read,
                op.length - 1 <= UINT64_MAX - (buffer.address + offset);
     };
     if (!fits(local, op.localOffset) || !fits(remote, op.targetOffset)) {
-        return K_INVALID;
+        return Status(K_INVALID, "Transfer range exceeds the buffer or address space");
     }
     localAddr = local.address + op.localOffset;
     remoteAddr = remote.address + op.targetOffset;
-    return K_OK;
+    return Status::OK();
 }
 } // namespace datasystem::transfer::backend
 ```
@@ -84,11 +86,11 @@ StatusCode MapPeerMemory(const Operation &op, bool &read,
 | --- | --- | --- |
 | `Start` | `UrmaManager::Init`、`UrmaResource` | 接入已有管理器或初始化独立实例，记录谁负责停机。一个 JFC 只由一个进度机制消费 |
 | `Query` | 设备能力、实际登记记录、`GetMaxReadSize` 和 `GetMaxWriteSize` | 本例只接受一端本地、一端远端的可达内存。检查目标权限、设备可访问性、长度和地址。若每个操作只投递一条 WR，以原生上限限制 `maxBytes`。支持内部分拆时返回可完整跟踪的操作上限 |
-| 本地 `Bind` | `RegisterSegment`、`GetOrRegisterSegment`、`GetSegmentInfo` | 按 `BufferDesc.registrationBase` 和 `registrationLength` 取得或复用本地段。发布时仅导出获准的段描述和对端识别信息。登记区较大时先验证隔离条件 |
-| 远端 `Bind` | `ImportRemoteJetty`、`ImportRemoteInfo`、`GetRemoteSeg` | 保存对端实例、段基址、授权和导入描述。按需完成握手、导入目标 Jetty 和远端段。若导入依赖连接，留到后端工作线程执行 |
+| 本地 `RegisterBuffer` | `RegisterSegment`、`GetOrRegisterSegment`、`GetSegmentInfo` | 按 `BufferDesc.registrationBase` 和 `registrationLength` 取得或复用本地段。发布时仅导出获准的段描述和对端识别信息。登记区较大时先验证隔离条件 |
+| 远端 `RegisterBuffer` | `ImportRemoteJetty`、`ImportRemoteInfo`、`GetRemoteSeg` | 保存对端实例、段基址、授权和导入描述。按需完成握手、导入目标 Jetty 和远端段。若导入依赖连接，留到后端工作线程执行 |
 | `Submit` | `UrmaRead`、`UrmaWritePayloadImpl`、`AcquireSendLaneFromConnection`、`PostJettyRw` | 获取有效连接和发送通道，按设备上限拆分，创建事件，携带每条 WR 独立的 `user_ctx`，投递读或写。保留通道、段和尝试之间的对应关系 |
 | `Poll` | `CheckCompletionRecordStatus`、`CheckAndNotify`、`UrmaEvent` | 由现有完成处理逻辑通知适配器，按原生事件编号归并，取走已结束操作的终态。进度线程不得逐项调用阻塞的 `WaitToFinish` |
-| `Cancel / Unbind / Quiesce` | 通道租约、在途事件、迟到完成通知和 Jetty 回收逻辑 | 未投递项可取消。已投递且无法单独停止时返回 `K_NOT_SUPPORTED`。排空全部相关 WR 后解除逻辑引用，保留其他访问共用的连接及段 |
+| `Cancel / UnregisterBuffer / Quiesce` | 通道租约、在途事件、迟到完成通知和 Jetty 回收逻辑 | 未投递项可取消。已投递且无法单独停止时返回 `K_NOT_SUPPORTED`。排空全部相关 WR 后解除逻辑引用，保留其他访问共用的连接及段 |
 
 ### 2.2 将地址传给现有读写接口
 
@@ -108,7 +110,7 @@ StatusCode MapPeerMemory(const Operation &op, bool &read,
 
 现有读写循环在部分投递失败时可能进入 `cleanupSubmittedEvents`，等待提交过的事件并清空容器。只看最终返回值或空的 `keys` 无法判断是否发生过访问。适配器须在投递前建立 `user_ctx → (attemptId, 子区间, 通道代次)` 对应关系，并在失败清理前记录已接管的 WR，或在后端工作线程内实现等价的完整收尾。
 
-假设 64 KiB 被拆成两条 32 KiB 的 WR。第一条已提交，第二条被明确拒绝。此时 `accepted[0] = K_OK`，TE 不重放尝试 71。若第一条随后成功且确认其余范围未改变，交付 `{71, K_URMA_ERROR, 32768, PREFIX}`。若无法判断写入范围，确认访问结束后报告 `UNKNOWN`。若仍可能有迟到访问，继续保留绑定和通道。`URMA_CR_WR_FLUSH_ERR_DONE` 是 Jetty 生命周期事件，不能以其 `user_ctx` 完成某一条业务操作。
+假设 64 KiB 被拆成两条 32 KiB 的 WR。第一条已提交，第二条被明确拒绝。此时 `accepted[0] = Status::OK()`，TE 不重放尝试 71。若第一条随后成功且确认其余范围未改变，交付 `{71, Status(K_URMA_ERROR, "Second WR rejected"), 32768, PREFIX}`。若无法判断写入范围，确认访问结束后报告 `UNKNOWN`。若仍可能有迟到访问，继续保留注册和通道。`URMA_CR_WR_FLUSH_ERR_DONE` 是 Jetty 生命周期事件，不能以其 `user_ctx` 完成某一条业务操作。
 
 ## 3. HIXL
 
@@ -120,11 +122,11 @@ StatusCode MapPeerMemory(const Operation &op, bool &read,
 | --- | --- | --- |
 | `Start` | `HixlTransport::Init`、`HixlTransferExecutor::InitEngine` | 准备设备上下文、引擎、工作队列和完成队列，确定 FabricMem 或 BufferPool 模式 |
 | `Query` | `HixlOptions`、登记表、对端描述 | 检查本地设备、内存来源、执行角色、模式、方向和实际范围。区分主机与设备内存的访问条件。无法保证直达时保留 `mayStageInHost = true` |
-| 本地 `Bind` | `RegisterMemory`、`RegisterRegion`、`Covers`、引擎标识查询 | 优先复用已登记的实际范围。按照角色和模式处理登记，部分组合无需显式注册。按授权发布引擎标识和登记代次。禁止为每个 KV 子区间重复注册大块内存 |
-| 远端 `Bind` | `HixlTransferTask` 的对端信息及 `registrationEpoch` | 保存对端引擎、实例和所需登记代次。建立逻辑引用后可返回成功，实际建链由执行器处理 |
+| 本地 `RegisterBuffer` | `RegisterMemory`、`RegisterRegion`、`Covers`、引擎标识查询 | 优先复用已登记的实际范围。按照角色和模式处理登记，部分组合无需显式注册。按授权发布引擎标识和登记代次。禁止为每个 KV 子区间重复注册大块内存 |
+| 远端 `RegisterBuffer` | `HixlTransferTask` 的对端信息及 `registrationEpoch` | 保存对端引擎、实例和所需登记代次。建立逻辑引用后可返回成功，实际建链由执行器处理 |
 | `Submit` | `HixlTransport::Submit`、`HixlTransferExecutor::Execute` | 采用有界、非阻塞的任务入队。工作线程绑定设备，执行 `CheckAndConnect`，必要时通过 `RefreshConnection` 更新连接，随后执行 `TransferSync` 或 `TransferBufferPool` |
 | `Poll` | `HixlTransferResult.status`、`safeToRelease` | 仅处理已就绪结果，检查访问是否结束及目标可见性。执行失败和访问仍未结束分别处理 |
-| `Cancel / Unbind / Quiesce` | `UnregisterMemory`、`IsQuarantined`、`Shutdown` | 单项取消不得断开共享连接。解除登记和等待工作线程退出放在后台。访问仍不确定时隔离相关资源并报告故障 |
+| `Cancel / UnregisterBuffer / Quiesce` | `UnregisterMemory`、`IsQuarantined`、`Shutdown` | 单项取消不得断开共享连接。解除登记和等待工作线程退出放在后台。访问仍不确定时隔离相关资源并报告故障 |
 
 ### 3.2 构造任务与管理连接
 
@@ -142,7 +144,7 @@ StatusCode MapPeerMemory(const Operation &op, bool &read,
 
 ### 3.3 需要改造的排队和收尾路径
 
-1. 现有 `HixlTransport::Submit` 通过 `available_.wait_until` 等待名额。适配器应增加立即尝试入队的内部入口，或由有界工作队列隔离该等待。队列满且尚未接管时返回 `K_TRY_AGAIN`。成功接管后立即返回 `K_OK`，即使稍后建链失败也必须交付一次终态。
+1. 现有 `HixlTransport::Submit` 通过 `available_.wait_until` 等待名额。适配器应增加立即尝试入队的内部入口，或由有界工作队列隔离该等待。队列满且尚未接管时将该项 `accepted[i]` 的错误码设为 `K_TRY_AGAIN`。成功接管后立即写入 `Status::OK()`，即使稍后建链失败也必须交付一次终态。
 2. 在线程池里执行 `Execute`。可通过完成队列或只读取已就绪的 future 推进。不能在 TE 的 `Poll` 中调用会等待全部 future 的 `ConsumeBatches`。多项合并须兼容对端、方向、模式、登记代次、时间预算和取消要求。首个实现可按一次尝试一个原生任务接入。
 3. `status` 成功、`safeToRelease` 为真且满足可见性时，交付足量成功。若明确在派发前失败，交付失败及 `UNCHANGED`。若 `safeToRelease` 为假，继续持有两端引用。现有隔离标记只阻止后续工作，适配器还需提供原生访问已停止的证据。无法取得证据时保持在途并上报，不能据此交付终态或自动归还内存。
 4. 若改用原生 `TransferAsync`，按原生请求保存尝试编号列表。部分版本即使调用返回错误仍可能有在途传输，且句柄不能查询。此时先接管有执行可能的项，再按引擎模式清理和确认访问结束。参见 [HIXL 9.2 接口声明](https://gitcode.com/cann/hixl/blob/c6378eabd705dd6b1bd1260fcd19d112b2821fb5/include/hixl/hixl.h#L135-L149)。
@@ -152,7 +154,7 @@ StatusCode MapPeerMemory(const Operation &op, bool &read,
 | 用例 | 必须观察到的结果 |
 | --- | --- |
 | 非零授权起点、两端偏移不同，读写各一次 | UB 与 HIXL 得到相同的本地和远端地址，只有方向变化。越界、整数溢出和权限错误均不触发原生提交 |
-| 一个后端慢绑定，另一个已受理操作完成 | 能持续收取已有结果，撤销准备不会遗留登记或凭据 |
+| 一个后端仍在注册，另一个已受理操作完成 | 能持续收取已有结果，撤销准备不会遗留登记或凭据 |
 | UB 拆分后部分投递失败、乱序或迟到完成 | 每项只接管一次、交付一次，已提交部分不会被重放。旧事件不命中新通道，生命周期事件不计作数据完成 |
 | HIXL 共用登记、新增登记、对端重启 | 授权子区间可复用原有登记。新增物理登记按需刷新。新实例不复用旧连接 |
 | HIXL 无可用名额、已入队后超时、结果不安全 | 分别验证未接管退避、未派发失败、隔离并继续跟踪。无一情况提前解除 DMA 引用 |

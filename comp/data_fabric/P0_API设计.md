@@ -9,7 +9,7 @@
 | 操作 | C++ | Python | 返回含义 |
 | --- | --- | --- | --- |
 | 同步提交 | `TransferSync(requests, timeoutUs)` | `transfer_sync(requests, timeoutUs)` | 等待完成并返回逐项结果 |
-| 异步提交 | `TransferAsync(requests, &handle)` | `transfer_async(requests)` | 返回受理结果，成功时取得句柄 |
+| 异步提交 | `TransferAsync(requests, handle)` | `transfer_async(requests)` | 返回受理结果，成功时取得句柄 |
 | 查询或等待 | `Wait(handle, timeoutUs)` | `wait(handle, timeoutUs)` | 返回当前批次快照或最终结果 |
 | 取消一项 | `CancelTransfer(handle, taskId)` | `cancel_transfer(handle, taskId)` | 请求停止指定下标的任务，后续仍须检查状态 |
 
@@ -67,7 +67,7 @@ Status StartBatch(TransferEngine &te, const Buffer &hbm, size_t n,
         {Op::READ,  base + n,     files, readOffset,  n, timeoutUs, src},
         {Op::WRITE, base + 2 * n, files, writeOffset, n, timeoutUs, dst}
     };
-    return te.TransferAsync(requests, &handle);
+    return te.TransferAsync(requests, handle);
 }
 ```
 
@@ -131,13 +131,13 @@ TransferResult LoadToHbm(TransferEngine &te, const Buffer &dst,
 Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
                   const Buffer &src, StorageExtent &extent, TransferHandle &handle)
 {
-    auto status = files.Allocate(fileId, src.Size(), &extent);
+    auto status = files.Allocate(fileId, src.Size(), extent);
     if (!status.IsOk()) {
         return status;
     }
     Request req{Request::OpCode::WRITE, src.Data(), files.Id(),
                 extent.offset, src.Size(), 0, extent.fileId};
-    auto submit = te.TransferAsync({req}, &handle);
+    auto submit = te.TransferAsync({req}, handle);
     if (!submit.IsOk()) {
         auto release = files.Free(extent);
         if (!release.IsOk()) {
@@ -182,7 +182,7 @@ Status StartWrite(TransferEngine &te, FileSegment &files, FileID fileId,
 
 ### 3.2 超时和取消
 
-`Request::timeoutUs` 是单项传输的相对时限，单位为微秒，0 表示不单独限时。从引擎受理该批次时用本地单调时钟计时。排队、绑定、传输、分片、中转和重试共用预算。跨进程只传递剩余时长，发起方继续执行原时限。Python 拒绝负的单项时限。绑定和后端转换时间单位时均须检查整数溢出。
+`Request::timeoutUs` 是单项传输的相对时限，单位为微秒，0 表示不单独限时。从引擎受理该批次时用本地单调时钟计时。排队、资源注册、传输、分片、中转和重试共用预算。跨进程只传递剩余时长，发起方继续执行原时限。Python 拒绝负的单项时限。语言绑定和后端转换时间单位时均须检查整数溢出。
 
 单项时限先到时，TE 停止派发该项的新操作，并尝试取消已提交操作。访问尚未结束时仍为 `PENDING`，确认结束后报告 `TIMEOUT`。其他项独立推进。请求在时限前已经完成时保留实际结果。剩余预算已耗尽时不得传 0 重新发起一次不限时的操作。
 
@@ -215,7 +215,7 @@ TE 按内存和文件的访问能力、部署约束和可用路径选路。若�
 
 ## 5. C++ 类型与签名
 
-以下为 C++17 接口声明。`Status` 使用 `datasystem::Status`。代码展示传输契约和接入所需的类型，省略运行时配置、构造实现及后端私有字段。第 2、7 章的片段使用同一命名空间。本地句柄由当前运行时解释，不能作为跨进程凭证。
+以下为 C++17 接口声明。控制操作使用 `datasystem::Status`，批次结果保留调用状态和逐项错误信息。必填对象以引用传递，输入对象使用 `const` 引用。`Request::local`、`Buffer::Data()` 和 `RegisterLocalMemory` 的 `addr` 表示实际内存地址，使用 `void *`。代码展示传输契约和接入所需的类型，省略运行时配置、构造实现及后端私有字段。第 2、7 章的片段使用同一命名空间。本地句柄由当前运行时解释，不能作为跨进程凭证。
 
 ```cpp
 #include <cstddef>
@@ -277,7 +277,7 @@ public:
     TransferResult TransferSync(const std::vector<Request> &requests,
                                 int64_t timeoutUs = -1);
     Status TransferAsync(const std::vector<Request> &requests,
-                         TransferHandle *handle);
+                         TransferHandle &handle);
     TransferResult Wait(const TransferHandle &handle, int64_t timeoutUs = -1);
     Status CancelTransfer(const TransferHandle &handle, size_t taskId);
 private:
@@ -327,10 +327,10 @@ private:
 class FileSegment {
 public:
     SegmentID Id() const;
-    Status RegisterFile(const FileOptions &options, FileID *out);
-    Status GetFileInfo(FileID fileId, FileInfo *out) const;
+    Status RegisterFile(const FileOptions &options, FileID &out);
+    Status GetFileInfo(FileID fileId, FileInfo &out) const;
     Status UnregisterFile(FileID fileId);
-    Status Allocate(FileID fileId, uint64_t bytes, StorageExtent *out);
+    Status Allocate(FileID fileId, uint64_t bytes, StorageExtent &out);
     Status Free(const StorageExtent &extent);
 private:
     struct State;
@@ -357,14 +357,14 @@ public:
     DataFabric &operator=(const DataFabric &) = delete;
     bool Available() const;
     TransferEngine &Transfer();
-    Status Allocate(size_t size, const BufferOptions &options, Buffer *out);
-    Status Free(Buffer *buffer);
-    Status RegisterLocalMemory(void *addr, size_t size, Buffer *out);
-    Status UnregisterLocalMemory(Buffer *buffer);
-    Status CreateFileSegment(const std::string &name, FileSegment *out);
-    Status OpenSegment(SegmentID *out, const std::string &peer,
+    Status Allocate(size_t size, const BufferOptions &options, Buffer &out);
+    Status Free(Buffer &buffer);
+    Status RegisterLocalMemory(void *addr, size_t size, Buffer &out);
+    Status UnregisterLocalMemory(Buffer &buffer);
+    Status CreateFileSegment(const std::string &name, FileSegment &out);
+    Status OpenSegment(SegmentID &out, const std::string &peer,
                        const std::string &name = {});
-    Status GetSegmentInfo(SegmentID segment, SegmentInfo *out);
+    Status GetSegmentInfo(SegmentID segment, SegmentInfo &out);
     Status CloseSegment(SegmentID segment);
 };
 } // namespace datasystem::transfer
