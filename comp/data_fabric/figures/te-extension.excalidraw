@@ -9,7 +9,7 @@
       "x": 8,
       "y": 8,
       "width": 1088,
-      "height": 68,
+      "height": 70,
       "angle": 0,
       "strokeColor": "#8fa5be",
       "backgroundColor": "#f5f8fc",
@@ -38,7 +38,7 @@
           "id": "submit"
         }
       ],
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false
     },
@@ -46,7 +46,7 @@
       "id": "sameOpText",
       "type": "text",
       "x": 14.0,
-      "y": 25.75,
+      "y": 26.75,
       "width": 1076,
       "height": 32.5,
       "angle": 0,
@@ -65,16 +65,16 @@
       "versionNonce": 885451,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "locked": false,
-      "text": "应用   ·   从本地 SSD 读取数据到 HBM",
-      "rawText": "应用   ·   从本地 SSD 读取数据到 HBM",
+      "text": "节点 B 提交 READ   ·   从节点 A 的 DDR 读入本地 ddr1",
+      "rawText": "节点 B 提交 READ   ·   从节点 A 的 DDR 读入本地 ddr1",
       "fontSize": 26,
       "fontFamily": 2,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "sameOp",
-      "originalText": "应用   ·   从本地 SSD 读取数据到 HBM",
+      "originalText": "节点 B 提交 READ   ·   从节点 A 的 DDR 读入本地 ddr1",
       "autoResize": true,
       "lineHeight": 1.25,
       "hasTextLink": false,
@@ -84,9 +84,9 @@
       "id": "te",
       "type": "rectangle",
       "x": 8,
-      "y": 131,
+      "y": 138,
       "width": 1088,
-      "height": 70,
+      "height": 76,
       "angle": 0,
       "strokeColor": "#316ca7",
       "backgroundColor": "#eaf4ff",
@@ -116,18 +116,14 @@
         },
         {
           "type": "arrow",
-          "id": "engine0"
+          "id": "tcpCandidate"
         },
         {
           "type": "arrow",
-          "id": "engine1"
-        },
-        {
-          "type": "arrow",
-          "id": "engine2"
+          "id": "selected"
         }
       ],
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false
     },
@@ -135,7 +131,7 @@
       "id": "teText",
       "type": "text",
       "x": 14.0,
-      "y": 149.75,
+      "y": 159.75,
       "width": 1076,
       "height": 32.5,
       "angle": 0,
@@ -154,16 +150,16 @@
       "versionNonce": 885725,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "locked": false,
-      "text": "TransferEngine   ·   通过 Transport 接口选择后端",
-      "rawText": "TransferEngine   ·   通过 Transport 接口选择后端",
+      "text": "TransferEngine   ·   查询可用路径，选择一个后端执行",
+      "rawText": "TransferEngine   ·   查询可用路径，选择一个后端执行",
       "fontSize": 26,
       "fontFamily": 2,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "te",
-      "originalText": "TransferEngine   ·   通过 Transport 接口选择后端",
+      "originalText": "TransferEngine   ·   查询可用路径，选择一个后端执行",
       "autoResize": true,
       "lineHeight": 1.25,
       "hasTextLink": false,
@@ -173,9 +169,9 @@
       "id": "submit",
       "type": "arrow",
       "x": 552,
-      "y": 82,
+      "y": 84,
       "width": 0,
-      "height": 43,
+      "height": 48,
       "angle": 0,
       "strokeColor": "#194f89",
       "backgroundColor": "#a5d8ff",
@@ -192,7 +188,7 @@
       "versionNonce": 885862,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false,
       "points": [
@@ -202,7 +198,7 @@
         ],
         [
           0,
-          43
+          48
         ]
       ],
       "startBinding": {
@@ -210,7 +206,7 @@
         "mode": "orbit",
         "fixedPoint": [
           0.5,
-          1.088235294117647
+          1.0857142857142856
         ]
       },
       "endBinding": {
@@ -218,7 +214,7 @@
         "mode": "orbit",
         "fixedPoint": [
           0.5,
-          -0.08571428571428572
+          -0.07894736842105263
         ]
       },
       "startArrowhead": null,
@@ -230,12 +226,12 @@
       "moveMidPointsWithElement": false
     },
     {
-      "id": "backend0",
+      "id": "tcp",
       "type": "rectangle",
       "x": 8,
-      "y": 267,
-      "width": 346,
-      "height": 109,
+      "y": 301,
+      "width": 279,
+      "height": 160,
       "angle": 0,
       "strokeColor": "#8fa5be",
       "backgroundColor": "#f5f8fc",
@@ -257,24 +253,24 @@
       "boundElements": [
         {
           "type": "text",
-          "id": "backend0Text"
+          "id": "tcpText"
         },
         {
           "type": "arrow",
-          "id": "engine0"
+          "id": "tcpCandidate"
         }
       ],
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false
     },
     {
-      "id": "backend0Text",
+      "id": "tcpText",
       "type": "text",
       "x": 14.0,
-      "y": 290.25,
-      "width": 334,
-      "height": 62.5,
+      "y": 336.0,
+      "width": 267,
+      "height": 90.0,
       "angle": 0,
       "strokeColor": "#193455",
       "backgroundColor": "transparent",
@@ -291,97 +287,76 @@
       "versionNonce": 886136,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "locked": false,
-      "text": "已有   ·   文件读取\nSSD  →  DRAM",
-      "rawText": "已有   ·   文件读取\nSSD  →  DRAM",
-      "fontSize": 25,
+      "text": "已有 TCP 后端\n\n沿用原有实现",
+      "rawText": "已有 TCP 后端\n\n沿用原有实现",
+      "fontSize": 24,
       "fontFamily": 2,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "backend0",
-      "originalText": "已有   ·   文件读取\nSSD  →  DRAM",
+      "containerId": "tcp",
+      "originalText": "已有 TCP 后端\n\n沿用原有实现",
       "autoResize": true,
       "lineHeight": 1.25,
       "hasTextLink": false,
       "link": null
     },
     {
-      "id": "engine0",
-      "type": "arrow",
-      "x": 181,
-      "y": 208,
-      "width": 0,
-      "height": 52,
-      "angle": 0,
-      "strokeColor": "#4b6079",
-      "backgroundColor": "#a5d8ff",
-      "fillStyle": "solid",
-      "strokeWidth": 2.4,
-      "strokeStyle": "solid",
-      "roughness": 0,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "roundness": null,
-      "seed": 224611,
-      "version": 1,
-      "versionNonce": 886273,
-      "isDeleted": false,
-      "boundElements": null,
-      "updated": 1797413644064,
-      "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0,
-          52
-        ]
-      ],
-      "startBinding": {
-        "elementId": "te",
-        "mode": "orbit",
-        "fixedPoint": [
-          0.15900735294117646,
-          1.1
-        ]
-      },
-      "endBinding": {
-        "elementId": "backend0",
-        "mode": "orbit",
-        "fixedPoint": [
-          0.5,
-          -0.06422018348623854
-        ]
-      },
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "elbowed": false,
-      "fixedSegments": null,
-      "startIsSpecial": null,
-      "endIsSpecial": null,
-      "moveMidPointsWithElement": false
-    },
-    {
-      "id": "backend1",
+      "id": "ub",
       "type": "rectangle",
-      "x": 379,
-      "y": 267,
-      "width": 346,
-      "height": 109,
+      "x": 317,
+      "y": 301,
+      "width": 779,
+      "height": 160,
       "angle": 0,
-      "strokeColor": "#8fa5be",
-      "backgroundColor": "#f5f8fc",
+      "strokeColor": "#09735f",
+      "backgroundColor": "#e2f6ef",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
       "roughness": 0,
       "opacity": 100,
-      "groupIds": [],
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": {
+        "type": 3,
+        "value": 12
+      },
+      "seed": 224611,
+      "version": 1,
+      "versionNonce": 886273,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "arrow",
+          "id": "selected"
+        }
+      ],
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "ubName",
+      "type": "rectangle",
+      "x": 333,
+      "y": 312,
+      "width": 747,
+      "height": 45,
+      "angle": 0,
+      "strokeColor": "#e2f6ef",
+      "backgroundColor": "#e2f6ef",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
       "frameId": null,
       "roundness": {
         "type": 3,
@@ -394,33 +369,31 @@
       "boundElements": [
         {
           "type": "text",
-          "id": "backend1Text"
-        },
-        {
-          "type": "arrow",
-          "id": "engine1"
+          "id": "ubNameText"
         }
       ],
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false
     },
     {
-      "id": "backend1Text",
+      "id": "ubNameText",
       "type": "text",
-      "x": 385.0,
-      "y": 290.25,
-      "width": 334,
-      "height": 62.5,
+      "x": 339.0,
+      "y": 318.25,
+      "width": 735,
+      "height": 32.5,
       "angle": 0,
-      "strokeColor": "#193455",
+      "strokeColor": "#106855",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 1,
       "strokeStyle": "solid",
       "roughness": 0,
       "opacity": 100,
-      "groupIds": [],
+      "groupIds": [
+        "backend"
+      ],
       "frameId": null,
       "roundness": null,
       "seed": 224753,
@@ -428,45 +401,294 @@
       "versionNonce": 886547,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "locked": false,
-      "text": "已有   ·   设备拷贝\nDRAM  →  HBM",
-      "rawText": "已有   ·   设备拷贝\nDRAM  →  HBM",
-      "fontSize": 25,
+      "text": "新增 UB 后端   ·   实现 Transport",
+      "rawText": "新增 UB 后端   ·   实现 Transport",
+      "fontSize": 26,
       "fontFamily": 2,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "backend1",
-      "originalText": "已有   ·   设备拷贝\nDRAM  →  HBM",
+      "containerId": "ubName",
+      "originalText": "新增 UB 后端   ·   实现 Transport",
       "autoResize": true,
       "lineHeight": 1.25,
       "hasTextLink": false,
       "link": null
     },
     {
-      "id": "engine1",
-      "type": "arrow",
-      "x": 552,
-      "y": 208,
-      "width": 0,
-      "height": 52,
+      "id": "stage0",
+      "type": "rectangle",
+      "x": 335,
+      "y": 366,
+      "width": 221,
+      "height": 79,
       "angle": 0,
-      "strokeColor": "#4b6079",
+      "strokeColor": "#82bcad",
+      "backgroundColor": "#ffffff",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": {
+        "type": 3,
+        "value": 12
+      },
+      "seed": 224824,
+      "version": 1,
+      "versionNonce": 886684,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "stage0Text"
+        },
+        {
+          "type": "arrow",
+          "id": "step0"
+        }
+      ],
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "stage0Text",
+      "type": "text",
+      "x": 341.0,
+      "y": 379.25,
+      "width": 209,
+      "height": 52.5,
+      "angle": 0,
+      "strokeColor": "#106855",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": null,
+      "seed": 224895,
+      "version": 1,
+      "versionNonce": 886821,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1797414234348,
+      "locked": false,
+      "text": "准备内存\n注册本地、导入远端",
+      "rawText": "准备内存\n注册本地、导入远端",
+      "fontSize": 21,
+      "fontFamily": 2,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "stage0",
+      "originalText": "准备内存\n注册本地、导入远端",
+      "autoResize": true,
+      "lineHeight": 1.25,
+      "hasTextLink": false,
+      "link": null
+    },
+    {
+      "id": "stage1",
+      "type": "rectangle",
+      "x": 596,
+      "y": 366,
+      "width": 221,
+      "height": 79,
+      "angle": 0,
+      "strokeColor": "#82bcad",
+      "backgroundColor": "#ffffff",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": {
+        "type": 3,
+        "value": 12
+      },
+      "seed": 224966,
+      "version": 1,
+      "versionNonce": 886958,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "stage1Text"
+        },
+        {
+          "type": "arrow",
+          "id": "step0"
+        },
+        {
+          "type": "arrow",
+          "id": "step1"
+        }
+      ],
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "stage1Text",
+      "type": "text",
+      "x": 602.0,
+      "y": 379.25,
+      "width": 209,
+      "height": 52.5,
+      "angle": 0,
+      "strokeColor": "#106855",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": null,
+      "seed": 225037,
+      "version": 1,
+      "versionNonce": 887095,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1797414234348,
+      "locked": false,
+      "text": "发起读取\n向设备提交读操作",
+      "rawText": "发起读取\n向设备提交读操作",
+      "fontSize": 21,
+      "fontFamily": 2,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "stage1",
+      "originalText": "发起读取\n向设备提交读操作",
+      "autoResize": true,
+      "lineHeight": 1.25,
+      "hasTextLink": false,
+      "link": null
+    },
+    {
+      "id": "stage2",
+      "type": "rectangle",
+      "x": 857,
+      "y": 366,
+      "width": 221,
+      "height": 79,
+      "angle": 0,
+      "strokeColor": "#82bcad",
+      "backgroundColor": "#ffffff",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": {
+        "type": 3,
+        "value": 12
+      },
+      "seed": 225108,
+      "version": 1,
+      "versionNonce": 887232,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "stage2Text"
+        },
+        {
+          "type": "arrow",
+          "id": "step1"
+        }
+      ],
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "stage2Text",
+      "type": "text",
+      "x": 863.0,
+      "y": 379.25,
+      "width": 209,
+      "height": 52.5,
+      "angle": 0,
+      "strokeColor": "#106855",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": null,
+      "seed": 225179,
+      "version": 1,
+      "versionNonce": 887369,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1797414234348,
+      "locked": false,
+      "text": "报告完成\n确认本地数据可见",
+      "rawText": "报告完成\n确认本地数据可见",
+      "fontSize": 21,
+      "fontFamily": 2,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "stage2",
+      "originalText": "报告完成\n确认本地数据可见",
+      "autoResize": true,
+      "lineHeight": 1.25,
+      "hasTextLink": false,
+      "link": null
+    },
+    {
+      "id": "step0",
+      "type": "arrow",
+      "x": 560,
+      "y": 406,
+      "width": 32,
+      "height": 0,
+      "angle": 0,
+      "strokeColor": "#106855",
       "backgroundColor": "#a5d8ff",
       "fillStyle": "solid",
       "strokeWidth": 2.4,
       "strokeStyle": "solid",
       "roughness": 0,
       "opacity": 100,
-      "groupIds": [],
+      "groupIds": [
+        "backend"
+      ],
       "frameId": null,
       "roundness": null,
-      "seed": 224824,
+      "seed": 225250,
       "version": 1,
-      "versionNonce": 886684,
+      "versionNonce": 887506,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false,
       "points": [
@@ -475,24 +697,24 @@
           0
         ],
         [
-          0,
-          52
+          32,
+          0
         ]
       ],
       "startBinding": {
-        "elementId": "te",
+        "elementId": "stage0",
         "mode": "orbit",
         "fixedPoint": [
-          0.5,
-          1.1
+          1.0180995475113122,
+          0.5063291139240507
         ]
       },
       "endBinding": {
-        "elementId": "backend1",
+        "elementId": "stage1",
         "mode": "orbit",
         "fixedPoint": [
-          0.5,
-          -0.06422018348623854
+          -0.01809954751131222,
+          0.5063291139240507
         ]
       },
       "startArrowhead": null,
@@ -504,15 +726,137 @@
       "moveMidPointsWithElement": false
     },
     {
-      "id": "backend2",
-      "type": "rectangle",
-      "x": 750,
-      "y": 267,
-      "width": 346,
-      "height": 109,
+      "id": "step1",
+      "type": "arrow",
+      "x": 821,
+      "y": 406,
+      "width": 32,
+      "height": 0,
       "angle": 0,
-      "strokeColor": "#09735f",
-      "backgroundColor": "#e2f6ef",
+      "strokeColor": "#106855",
+      "backgroundColor": "#a5d8ff",
+      "fillStyle": "solid",
+      "strokeWidth": 2.4,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [
+        "backend"
+      ],
+      "frameId": null,
+      "roundness": null,
+      "seed": 225321,
+      "version": 1,
+      "versionNonce": 887643,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          32,
+          0
+        ]
+      ],
+      "startBinding": {
+        "elementId": "stage1",
+        "mode": "orbit",
+        "fixedPoint": [
+          1.0180995475113122,
+          0.5063291139240507
+        ]
+      },
+      "endBinding": {
+        "elementId": "stage2",
+        "mode": "orbit",
+        "fixedPoint": [
+          -0.01809954751131222,
+          0.5063291139240507
+        ]
+      },
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "elbowed": false,
+      "fixedSegments": null,
+      "startIsSpecial": null,
+      "endIsSpecial": null,
+      "moveMidPointsWithElement": false
+    },
+    {
+      "id": "tcpCandidate",
+      "type": "arrow",
+      "x": 65,
+      "y": 220,
+      "width": 0,
+      "height": 74,
+      "angle": 0,
+      "strokeColor": "#4b6079",
+      "backgroundColor": "#a5d8ff",
+      "fillStyle": "solid",
+      "strokeWidth": 2.4,
+      "strokeStyle": "dashed",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 225392,
+      "version": 1,
+      "versionNonce": 887780,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          74
+        ]
+      ],
+      "startBinding": {
+        "elementId": "te",
+        "mode": "orbit",
+        "fixedPoint": [
+          0.05238970588235294,
+          1.0789473684210527
+        ]
+      },
+      "endBinding": {
+        "elementId": "tcp",
+        "mode": "orbit",
+        "fixedPoint": [
+          0.20430107526881722,
+          -0.04375
+        ]
+      },
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "elbowed": false,
+      "fixedSegments": null,
+      "startIsSpecial": null,
+      "endIsSpecial": null,
+      "moveMidPointsWithElement": false
+    },
+    {
+      "id": "alternative",
+      "type": "rectangle",
+      "x": 78,
+      "y": 231,
+      "width": 192,
+      "height": 53,
+      "angle": 0,
+      "strokeColor": "#ffffff",
+      "backgroundColor": "#ffffff",
       "fillStyle": "solid",
       "strokeWidth": 2,
       "strokeStyle": "solid",
@@ -524,33 +868,29 @@
         "type": 3,
         "value": 12
       },
-      "seed": 224895,
+      "seed": 225463,
       "version": 1,
-      "versionNonce": 886821,
+      "versionNonce": 887917,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "backend2Text"
-        },
-        {
-          "type": "arrow",
-          "id": "engine2"
+          "id": "alternativeText"
         }
       ],
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false
     },
     {
-      "id": "backend2Text",
+      "id": "alternativeText",
       "type": "text",
-      "x": 756.0,
-      "y": 290.25,
-      "width": 334,
-      "height": 62.5,
+      "x": 84.0,
+      "y": 243.75,
+      "width": 180,
+      "height": 27.5,
       "angle": 0,
-      "strokeColor": "#106855",
+      "strokeColor": "#4b6079",
       "backgroundColor": "transparent",
       "fillStyle": "solid",
       "strokeWidth": 1,
@@ -560,33 +900,33 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 224966,
+      "seed": 225534,
       "version": 1,
-      "versionNonce": 886958,
+      "versionNonce": 888054,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "locked": false,
-      "text": "新增   ·   SSD 直读\nSSD  →  HBM",
-      "rawText": "新增   ·   SSD 直读\nSSD  →  HBM",
-      "fontSize": 25,
+      "text": "另一条候选路径",
+      "rawText": "另一条候选路径",
+      "fontSize": 22,
       "fontFamily": 2,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "backend2",
-      "originalText": "新增   ·   SSD 直读\nSSD  →  HBM",
+      "containerId": "alternative",
+      "originalText": "另一条候选路径",
       "autoResize": true,
       "lineHeight": 1.25,
       "hasTextLink": false,
       "link": null
     },
     {
-      "id": "engine2",
+      "id": "selected",
       "type": "arrow",
-      "x": 923,
-      "y": 208,
+      "x": 602,
+      "y": 220,
       "width": 0,
-      "height": 52,
+      "height": 74,
       "angle": 0,
       "strokeColor": "#106855",
       "backgroundColor": "#a5d8ff",
@@ -598,12 +938,12 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 225037,
+      "seed": 225605,
       "version": 1,
-      "versionNonce": 887095,
+      "versionNonce": 888191,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1797413644064,
+      "updated": 1797414234348,
       "link": null,
       "locked": false,
       "points": [
@@ -613,23 +953,23 @@
         ],
         [
           0,
-          52
+          74
         ]
       ],
       "startBinding": {
         "elementId": "te",
         "mode": "orbit",
         "fixedPoint": [
-          0.8409926470588235,
-          1.1
+          0.5459558823529411,
+          1.0789473684210527
         ]
       },
       "endBinding": {
-        "elementId": "backend2",
+        "elementId": "ub",
         "mode": "orbit",
         "fixedPoint": [
-          0.5,
-          -0.06422018348623854
+          0.36585365853658536,
+          -0.04375
         ]
       },
       "startArrowhead": null,
@@ -639,6 +979,79 @@
       "startIsSpecial": null,
       "endIsSpecial": null,
       "moveMidPointsWithElement": false
+    },
+    {
+      "id": "selectedText",
+      "type": "rectangle",
+      "x": 619,
+      "y": 231,
+      "width": 194,
+      "height": 53,
+      "angle": 0,
+      "strokeColor": "#ffffff",
+      "backgroundColor": "#ffffff",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": {
+        "type": 3,
+        "value": 12
+      },
+      "seed": 225676,
+      "version": 1,
+      "versionNonce": 888328,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "selectedTextText"
+        }
+      ],
+      "updated": 1797414234348,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "selectedTextText",
+      "type": "text",
+      "x": 625.0,
+      "y": 243.125,
+      "width": 182,
+      "height": 28.75,
+      "angle": 0,
+      "strokeColor": "#106855",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 1,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 225747,
+      "version": 1,
+      "versionNonce": 888465,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1797414234348,
+      "locked": false,
+      "text": "本次选择 UB",
+      "rawText": "本次选择 UB",
+      "fontSize": 23,
+      "fontFamily": 2,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "selectedText",
+      "originalText": "本次选择 UB",
+      "autoResize": true,
+      "lineHeight": 1.25,
+      "hasTextLink": false,
+      "link": null
     }
   ],
   "appState": {
