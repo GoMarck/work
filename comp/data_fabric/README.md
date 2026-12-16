@@ -13,11 +13,11 @@
 
 ## 系统架构与其他模块
 
-TransferEngine 负责在指定位置之间传输数据。MemoryEngine 负责跨节点内存分配和直接访问。两者可独立使用，也可通过同一个 `Buffer` 协作。DataSystem 负责跨节点池化、容量调度与数据放置。
+TransferEngine 负责登记已有内存并在指定位置之间传输数据。内存由应用、框架或 MemoryEngine 分配和回收。MemoryEngine 提供跨节点分配和直接访问。两者可独立使用，也可通过同一个 `Buffer` 协作。DataSystem 负责跨节点池化、容量调度与数据放置。
 
 - [DataFabric 总体设计](概要设计.md)说明两个引擎的职责、部署方式及与 DataSystem 的协作。
 - [MemoryEngine](memory_engine/README.md)说明全局内存分配、视图借用与归还。
-- [Buffer](buffer/详细设计.md) 和[内存段](segment/详细设计.md)说明内存的分配、登记、发布和回收。
+- [Buffer](buffer/详细设计.md) 和[内存段](segment/详细设计.md)说明已有内存的登记、发布、注销与回收条件。
 - [FileSegment 与 SSD 空间管理](storage/详细设计.md)说明文件成员、区间分配与归还的职责。
 - [待讨论问题](待讨论问题.md)列出需要进一步评审的议题。
 
