@@ -2,7 +2,7 @@
 
 ## TransferEngine
 
-第一次阅读从概要设计开始。详细设计首页按应用接入、引擎实现和后端适配提供章节导航。
+应用开发者可以先看[使用场景](transfer_engine/概要设计.md#3-典型使用场景)和[用户接口](transfer_engine/概要设计.md#5-transferengine-用户接口)。接入新协议时，从 [Transport 设计与接入](transfer_engine/概要设计.md#42-transport-设计与接入)和 [UB 示例](transfer_engine/概要设计.md#ub-接入示例)开始。
 
 | 文档 | 主要内容 |
 | --- | --- |
