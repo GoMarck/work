@@ -6,7 +6,7 @@
 
 | 文档 | 主要内容 |
 | --- | --- |
-| [概要设计](transfer_engine/概要设计.md) | 从现有远端读取的局限出发，说明 TE 如何衔接内存、SSD 和网络传输 |
+| [概要设计](transfer_engine/概要设计.md) | 从现有传输链路图出发，说明 TE 如何协调读盘、跨机传输与设备拷贝 |
 | [详细设计](transfer_engine/详细设计.md) | 公开接口、执行流程、故障处理、Transport 契约、后端适配与验收标准 |
 
 常用章节　[C++ 声明](transfer_engine/详细设计.md#附录-a-公开声明) · [Python 绑定](transfer_engine/详细设计.md#附录-b-python-绑定) · [Transport 契约](transfer_engine/详细设计.md#5-transport-接口契约) · [SSD](transfer_engine/详细设计.md#62-ssd-与块设备) · [UB](transfer_engine/详细设计.md#64-ub-与-urma) · [HIXL](transfer_engine/详细设计.md#65-hixl)
