@@ -1,8 +1,7 @@
-# Buffer 与内存登记
+# BufferAllocator 与内存登记
 
-`Buffer` 表示调用进程可用的一块有边界的 DRAM 或 HBM。应用或框架持有裸地址时，调用 `te.RegisterLocalMemory` 取得登记句柄。已有 `Buffer`（例如 ME 分配的缓冲）时，调用 `te.RegisterBuffer` 引用原记录。TE 只管理登记与传输，注销后由原所有者决定何时复用或释放内存。
+`BufferAllocator` 用 `Allocate` 和 `Free` 统一本地内存的申请和归还。原生分配器向平台申请内存，`PooledBufferAllocator` 管理大块内存中的空闲范围。`FabricBufferAllocator` 支持按设备分配多个独立大块，宿主逐块登记后即可反复传输其中的对象。
 
-- [详细设计](详细设计.md)说明两种登记方式、并发使用与注销条件。
-- [内存发布](../segment/详细设计.md)说明如何允许其他进程访问。
-- [MemoryEngine](../memory_engine/README.md)说明跨节点分配及直接访问。
-- [公开接口](../transfer_engine/详细设计.md#1-公开接口)给出传输和结果查询方式。
+- [分配与归还](详细设计.md#1-分配与归还)和[分配器组合](详细设计.md#2-分配器组合)说明如何选择原生分配或池化分配。
+- [FabricMem 多设备分配](详细设计.md#3-fabricmem-多设备分配)用 16 设备示例说明多块分配、注册复用和退出顺序。
+- [登记与回收](详细设计.md#4-登记与回收)和[内存发布](../segment/详细设计.md)说明传输期间的所有权与授权范围。

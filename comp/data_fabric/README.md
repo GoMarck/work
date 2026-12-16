@@ -2,23 +2,24 @@
 
 ## TransferEngine
 
-应用开发者可以先看[使用场景](transfer_engine/概要设计.md#3-典型使用场景)和[用户接口](transfer_engine/概要设计.md#5-transferengine-用户接口)。接入新协议时，从 [Transport 设计与接入](transfer_engine/概要设计.md#42-transport-设计与接入)和 [UB 示例](transfer_engine/概要设计.md#ub-接入示例)开始。
+应用开发者可以先看[使用场景](transfer_engine/概要设计.md#3-典型使用场景)和[用户接口](transfer_engine/概要设计.md#4-transferengine-用户接口)。在 DataSystem 中使用 TE，可看 [Set 与 Get 接入示例](transfer_engine/概要设计.md#6-datasystem-接入示例)。接入新协议时，从 [Transport 设计与接入](transfer_engine/概要设计.md#52-transport-设计与接入)和 [UB 示例](transfer_engine/概要设计.md#ub-接入示例)开始。
 
 | 文档 | 主要内容 |
 | --- | --- |
 | [概要设计](transfer_engine/概要设计.md) | 对照引入 TE 前后的业务流程，说明内存与 SSD 如何共用读写接口、不同协议如何通过 Transport 独立接入 |
 | [详细设计](transfer_engine/详细设计.md) | 公开接口、执行流程、故障处理、Transport 契约、后端适配与验收标准 |
 
-常用章节　[C++ 声明](transfer_engine/详细设计.md#附录-a-公开声明) · [Python 绑定](transfer_engine/详细设计.md#附录-b-python-绑定) · [Transport 契约](transfer_engine/详细设计.md#5-transport-接口契约) · [SSD](transfer_engine/详细设计.md#62-ssd-与块设备) · [UB](transfer_engine/详细设计.md#64-ub-与-urma) · [HIXL](transfer_engine/详细设计.md#65-hixl)
+常用章节　[内存与 SSD 分配器](transfer_engine/概要设计.md#45-与内存和-ssd-分配器协作) · [传输流程](transfer_engine/概要设计.md#51-业务请求与后端操作) · [C++ 声明](transfer_engine/详细设计.md#11-transferengine-公开声明) · [Python 绑定](transfer_engine/详细设计.md#12-python-绑定) · [Transport 契约](transfer_engine/详细设计.md#5-transport-接口契约) · [SSD](transfer_engine/详细设计.md#62-ssd-与块设备) · [UB](transfer_engine/详细设计.md#64-ub-与-urma) · [HIXL](transfer_engine/详细设计.md#65-hixl)
 
 ## 系统架构与其他模块
 
-TransferEngine 负责登记已有内存并在指定位置之间传输数据。内存由应用、框架或 MemoryEngine 分配和回收。MemoryEngine 提供跨节点分配和直接访问。两者可独立使用，也可通过同一个 `Buffer` 协作。DataSystem 负责跨节点池化、容量调度与数据放置。
+应用可以通过 `BufferAllocator` 申请本地内存，也可将框架已有的内存直接登记到 TE。持盘方通过 `File` 申请和归还 SSD 区间，通过 `FileSegment` 登记已有文件。DataSystem 负责跨节点容量调度和数据放置。
 
-- [DataFabric 总体设计](概要设计.md)说明两个引擎的职责、部署方式及与 DataSystem 的协作。
-- [MemoryEngine](memory_engine/README.md)说明全局内存分配、视图借用与归还。
-- [Buffer](buffer/详细设计.md) 和[内存段](segment/详细设计.md)说明已有内存的登记、发布、注销与回收条件。
-- [FileSegment 与 SSD 空间管理](storage/详细设计.md)说明文件成员、区间分配与归还的职责。
+- [BufferAllocator 设计](buffer/详细设计.md)说明原生分配、池化分配和归还条件。[FabricMem 多设备示例](buffer/详细设计.md#3-fabricmem-多设备分配)说明如何按设备分块并复用注册。
+- [DataFabric 总体设计](概要设计.md)说明本地分配、传输与 DataSystem 的协作。
+- [内存段与文件段](segment/详细设计.md)说明如何发布授权范围。
+- [MemoryEngine](memory_engine/README.md)简述后续跨节点分配与直接访问的边界。
+- [File 与 SSD 空间管理](storage/详细设计.md)说明 `File` 对外接口、`FileAllocator` 内部契约和[文件位置到传输位置的换算](storage/详细设计.md#2-文件登记与访问定位)。
 - [待讨论问题](待讨论问题.md)列出需要进一步评审的议题。
 
 文档描述目标设计。首期交付范围和需要在目标硬件上验证的能力见[验收标准](transfer_engine/详细设计.md#7-验收标准)。
