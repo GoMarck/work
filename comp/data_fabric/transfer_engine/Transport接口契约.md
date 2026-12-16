@@ -21,7 +21,7 @@ TE 解析[公开请求](../P0_API设计.md)中的地址、段和文件成员，�
 
 ## 2. C++17 接口
 
-声明位于公开 API 的 `datasystem::transfer` 命名空间下。`Request`、`SegmentID`、`FileID` 和 `DataFabric` 取自[公开声明](../P0_API设计.md)，`Status` 沿用 `datasystem/utils/status.h`。这是进程内源代码接口，动态加载边界可另行适配。接口中不出现厂商 SDK 类型。
+声明位于公开 API 的 `datasystem::transfer` 命名空间下。`Request`、`SegmentID`、`FileID` 和 `TransferEngine` 取自[公开声明](../P0_API设计.md)，`Status` 沿用 `datasystem/utils/status.h`。这是进程内源代码接口，动态加载边界可另行适配。接口中不出现厂商 SDK 类型。
 
 ```cpp
 #include <cstddef>
@@ -114,7 +114,7 @@ public:
     virtual Status Quiesce() = 0;
 };
 
-Status RegisterTransport(DataFabric &fabric, const std::string &name,
+Status RegisterTransport(TransferEngine &te, const std::string &name,
                          std::unique_ptr<Transport> instance);
 
 } // namespace backend
@@ -131,8 +131,8 @@ Status RegisterTransport(DataFabric &fabric, const std::string &name,
 
 | 接口 | 开发者需要实现的行为 | 结果和调用方动作 |
 | --- | --- | --- |
-| `RegisterTransport(fabric, name, instance)` | 由运行时实现。`fabric` 是目标运行时，`name` 在运行时内唯一，用于匹配后端描述和诊断。传入 `unique_ptr` 时转移所有权，私有配置在构造时注入，TE 直接传入已解析的资源描述 | 成功返回 `K_OK`。空名称或空实例返回 `K_INVALID`，重名返回 `K_DUPLICATED`。失败不安装实例 |
-| `Start()` | 由运行时在装配期间调用一次。初始化设备上下文、工作线程、队列和完成通知，准备好接收查询和资源注册 | `K_OK` 后方可调度。失败时回滚已申请资源，注册入口返回启动错误并销毁该实例，其他实例继续工作 |
+| `RegisterTransport(te, name, instance)` | 由 TE 实现。`te` 是目标引擎实例，`name` 在该实例内唯一，用于匹配后端描述和诊断。传入 `unique_ptr` 时转移所有权，私有配置在构造时注入，TE 直接传入已解析的资源描述 | 成功返回 `K_OK`。空名称或空实例返回 `K_INVALID`，重名返回 `K_DUPLICATED`。失败不安装实例 |
+| `Start()` | 由 TE 在装配期间调用一次。初始化设备上下文、工作线程、队列和完成通知，准备好接收查询和资源注册 | `K_OK` 后方可调度。失败时回滚已申请资源，注册入口返回启动错误并销毁该实例，其他实例继续工作 |
 
 TE 对同一实例串行调用接口，不保证线程固定。不同实例可并行。后端将需要线程亲和性的操作交给所属线程。启动后，接口调用不得等待设备完成、连接建立、线程池名额或其他在途操作排空。慢注册和打开设备可按第 2.4 节异步推进。后台回调只更新后端私有状态，不直接回调 TE。
 
@@ -140,21 +140,21 @@ TE 持续推进待注册和已受理工作，不依赖应用调用 `Wait`。后�
 
 ### 2.2 资源描述、位置和有效期
 
-`BufferDesc` 和 `FileDesc` 是运行时登记或导入记录中供后端读取的部分。`Operation.local` 借用一份本地内存描述，`target` 通过 `DescRef` 借用内存或文件描述。C++17 的 `std::reference_wrapper` 允许复制和重新赋值操作，保留对原记录的非空引用。构造时直接传入描述对象，读取时用 `.get()`。后端直接使用所传记录，不需要回查 TE 的公共登记表。
+`BufferDesc` 和 `FileDesc` 是 TE 登记或导入记录中供后端读取的部分。`Operation.local` 借用一份本地内存描述，`target` 通过 `DescRef` 借用内存或文件描述。C++17 的 `std::reference_wrapper` 允许复制和重新赋值操作，保留对原记录的非空引用。构造时直接传入描述对象，读取时用 `.get()`。后端直接使用所传记录，不需要回查 TE 的地址索引。
 
 | 字段 | 含义 |
 | --- | --- |
 | `BufferDesc.address / length` | 内存描述覆盖的起始地址和字节数。`kind` 与 `device` 描述介质和设备，无关联设备时为 -1 |
 | `registrationBase / registrationLength` | 该内存所属底层登记区的起点和长度，须覆盖可见范围。后端按实际设备注册范围保存原生句柄及对应基址，可跨多个逻辑缓冲复用 |
-| `FileDesc.segmentId / fileId` | 当前运行时的段引用和段内文件成员。`FileDesc` 对应整个成员，同一成员中的多个 `StorageExtent` 共用一份描述 |
+| `FileDesc.segmentId / fileId` | 当前 TE 实例的段引用和段内文件成员。`FileDesc` 对应整个成员，同一成员中的多个 `StorageExtent` 共用一份描述 |
 | `capacity / baseOffset / alignment` | 成员可寻址字节数、成员在底层文件或设备中的起点、基础字节对齐。具体后端的额外限制由 `Query` 给出 |
 | `local / readable / writable` | 资源在本步执行节点能否本地解析、是否可读、是否可写。本地可打开的共享文件也可以是 `local`。源须可读，目的须可写 |
 | `generation` | 该记录对应的资源代次，结合所属实例及地址域或段发布实例判断有效性。物理登记更新、业务分配复用与授权变更分别校验 |
-| `Attributes(backend)` | 运行时按注册的后端名称提供只读属性，缺少时返回 `nullptr`。本地属性可描述地址域、分配来源、设备上下文或文件访问依据。远端属性含经验证的对端实例、版本和导入数据。字节串与记录同寿命，进程私有句柄不能跨进程传递 |
+| `Attributes(backend)` | TE 按注册的后端名称提供只读属性，缺少时返回 `nullptr`。本地属性可描述地址域、分配来源、设备上下文或文件访问依据。远端属性含经验证的对端实例、版本和导入数据。字节串与记录同寿命，进程私有句柄不能跨进程传递 |
 
 **授权与持有。** TE 与受信执行方在受理时同时校验发布、权限、分配代次和范围，取得实际访问所需的引用。共享登记可以大于本次授权。后端仅可访问操作指定的字节，扩读或读改写若超出授权须另行获得许可。TE 持有在途引用直至收到终态，空间归还仍由所有者决定。
 
-**描述稳定性。** 运行时为记录提供稳定地址。只做查询时至少覆盖本次调用。注册成功或进入准备中后，运行时保持同一份记录及其依赖有效，直至该后端完成对应注销或准备失败且已回滚。更新登记或导入信息时发布新的只读记录，旧记录单独排空。后端可以在持有期间按对象地址复用状态，必须在注销成功前清除关联。跨进程重新构造记录，不能用进程内指针、裸地址、文件句柄数值或单独的 `FileID` 识别旧资源。
+**描述稳定性。** TE 为记录提供稳定地址。只做查询时至少覆盖本次调用。注册成功或进入准备中后，TE 保持同一份记录及其依赖有效，直至该后端完成对应注销或准备失败且已回滚。更新登记或导入信息时发布新的只读记录，旧记录单独排空。后端可以在持有期间按对象地址复用状态，必须在注销成功前清除关联。跨进程重新构造记录，不能用进程内指针、裸地址、文件句柄数值或单独的 `FileID` 识别旧资源。
 
 **操作坐标。** `Operation.local` 必须引用执行方本地的 `BufferDesc`。`localOffset` 和 `targetOffset` 均相对各自描述起点，以字节计。TE 将公开请求转换为本步操作时，内存地址先校验不低于对应起点再相减，文件偏移沿用成员坐标。下表中 `local` 表示 `op.local.get()`，内存目标同样取出引用后再换算。
 
@@ -185,7 +185,9 @@ TE 持续推进待注册和已受理工作，不依赖应用调用 `Wait`。后�
 
 ### 2.4 内存和文件注册
 
-运行时在登记、导入或首次使用时调用注册接口，按后端实例和描述复用结果。两端可独立注册，次序任意。后端按需准备与特定对端、设备或线程有关的连接、队列和流。两端分别注册成功后，具体组合仍须满足 `Query` 返回的限制。
+`TransferEngine::RegisterBuffer(const Buffer &)` 接入调用方持有的内存，将地址范围关联到已有的归属记录。`Transport::RegisterBuffer(const BufferDesc &, Bytes *)` 由 TE 调用，只负责具体后端的访问准备。一次 TE 登记可以对应零个或多个后端注册，后端不接收 ME 实例，也不负责释放分配。
+
+TE 在登记、导入或首次使用时调用注册接口，按后端实例和描述复用结果。两端可独立注册，次序任意。后端按需准备与特定对端、设备或线程有关的连接、队列和流。两端分别注册成功后，具体组合仍须满足 `Query` 返回的限制。
 
 | 接口与场景 | 后端实现要求 |
 | --- | --- |
@@ -209,7 +211,7 @@ TE 持续推进待注册和已受理工作，不依赖应用调用 `Wait`。后�
 
 ### 2.5 Submit 逐项接管
 
-`Operation.local` 和 `target` 均须已在本实例注册。`attemptId` 是 TE 为每次尝试分配的非零编号，运行时内不复用，重试时更换。偏移及长度遵循第 2.2 节。`timeoutUs` 是进入 `Submit` 时本步剩余的微秒预算，0 仅代表不限时。`allowHostStaging` 是 TE 根据部署要求派生的内部硬约束，`true` 表示允许额外主机中转。两端本身使用 DRAM 不等于发生额外中转。
+`Operation.local` 和 `target` 均须已在本实例注册。`attemptId` 是 TE 为每次尝试分配的非零编号，该实例内不复用，重试时更换。偏移及长度遵循第 2.2 节。`timeoutUs` 是进入 `Submit` 时本步剩余的微秒预算，0 仅代表不限时。`allowHostStaging` 是 TE 根据部署要求派生的内部硬约束，`true` 表示允许额外主机中转。两端本身使用 DRAM 不等于发生额外中转。
 
 TE 不派发已过期的操作。后端在入口按单调时钟记录预算，扣除内部排队、重连和等待额度所耗时间。缺少执行上下文时可在接管后异步准备，或在未接管时明确退回。原生派发前复核登记代次、权限、有效地址、方向、限制及剩余时间。接管后、原生派发前已过期，返回 `K_RPC_DEADLINE_EXCEEDED`、`UNCHANGED` 和 0 字节的终态。已派发的操作遵循第 2.6 节。
 

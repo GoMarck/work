@@ -1,6 +1,6 @@
 # TransferEngine
 
-TransferEngine 负责在本地 DRAM 或 HBM 与选定的内存或存储范围之间搬运数据。`TransferSync` 和 `TransferAsync` 接收相同的请求列表，按原下标返回每项结果。异步调用使用 `Wait` 和 `CancelTransfer` 管理进度。
+直接创建 `TransferEngine` 即可登记内存、分配本地传输缓冲和管理段。引擎负责在本地 DRAM 或 HBM 与选定的内存或存储范围之间搬运数据。`TransferSync` 和 `TransferAsync` 接收相同的请求列表，按原下标返回每项结果。异步调用使用 `Wait` 和 `CancelTransfer` 管理进度。
 
 - [公开接口设计](../P0_API设计.md)给出 C++ 与 Python 类型、示例和状态语义。
 - [执行与后端设计](详细设计.md)说明受理、选路、分片、完成和访问结束条件。

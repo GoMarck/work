@@ -4,14 +4,14 @@
 
 ## 1. 从一笔远端读取开始
 
-节点 B 从 A 已发布的 DRAM 读取 64 KiB。UB 示例读入 B 的 DRAM，HIXL 示例读入 B 的 Ascend HBM。两者使用相同的公开 `READ` 和内部参数。实际选路还须验证内存来源、设备和传输方向。
+A 和 B 分别创建自己的 TE 实例并装配传输后端。B 在自己的 TE 上登记目标内存、打开 A 发布的段，从 A 的 DRAM 读取 64 KiB。UB 示例读入 B 的 DRAM，HIXL 示例读入 B 的 Ascend HBM。两者使用相同的公开 `READ` 和内部参数。实际选路还须验证内存来源、设备和传输方向。
 
 | 位置 | B 持有的 `BufferDesc` | 描述起点 | 可见长度 | 相对偏移 | 实际地址 |
 | --- | --- | --- | --- | --- | --- |
 | A 的远端内存 | `remote` | `0x10020000` | 256 KiB | 32 KiB | `0x10028000` |
 | B 的本地内存 | `local` | `0x20000000` | 128 KiB | 4 KiB | `0x20001000` |
 
-A 的物理登记从 `0x10000000` 开始。A 通过 `RegisterBuffer(published, &exportData)` 取得后端描述，再由控制面按授权分发。B 使用经过验证的元数据建立远端记录 `remote`，从本地登记记录取得 `local`。B 的一次读取使用如下操作，初查时尚未分配尝试编号。
+A 的物理登记从 `0x10000000` 开始。A 的 TE 调用后端 `transport.RegisterBuffer(published, &exportData)` 取得后端描述，再由控制面按授权分发。B 使用经过验证的元数据建立远端记录 `remote`，从本地登记记录取得 `local`。下列调用发生在 B 的 TE 与 Transport 之间，`local` 和 `remote` 都是 `BufferDesc`。初查时尚未分配尝试编号。
 
 ```text
 Operation op{Request::OpCode::READ, local, 4096, remote, 32768, 65536}
@@ -121,7 +121,7 @@ Status MapPeerMemory(const Operation &op, bool &read,
 | 接口 | 可复用的源码 | 适配器职责 |
 | --- | --- | --- |
 | `Start` | `HixlTransport::Init`、`HixlTransferExecutor::InitEngine` | 准备设备上下文、引擎、工作队列和完成队列，确定 FabricMem 或 BufferPool 模式 |
-| `Query` | `HixlOptions`、登记表、对端描述 | 检查本地设备、内存来源、执行角色、模式、方向和实际范围。区分主机与设备内存的访问条件。无法保证直达时保留 `mayStageInHost = true` |
+| `Query` | `HixlOptions`、本实例的登记记录、对端描述 | 检查本地设备、内存来源、执行角色、模式、方向和实际范围。区分主机与设备内存的访问条件。无法保证直达时保留 `mayStageInHost = true` |
 | 本地 `RegisterBuffer` | `RegisterMemory`、`RegisterRegion`、`Covers`、引擎标识查询 | 优先复用已登记的实际范围。按照角色和模式处理登记，部分组合无需显式注册。按授权发布引擎标识和登记代次。禁止为每个 KV 子区间重复注册大块内存 |
 | 远端 `RegisterBuffer` | `HixlTransferTask` 的对端信息及 `registrationEpoch` | 保存对端引擎、实例和所需登记代次。建立逻辑引用后可返回成功，实际建链由执行器处理 |
 | `Submit` | `HixlTransport::Submit`、`HixlTransferExecutor::Execute` | 采用有界、非阻塞的任务入队。工作线程绑定设备，执行 `CheckAndConnect`，必要时通过 `RefreshConnection` 更新连接，随后执行 `TransferSync` 或 `TransferBufferPool` |

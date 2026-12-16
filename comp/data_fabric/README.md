@@ -1,6 +1,10 @@
 # DataFabric 设计
 
-DataFabric 为 DRAM、HBM 和 SSD 提供数据搬运能力，并支持跨节点内存分配与共享。调用方已有目标地址时，使用 TransferEngine 将数据送到指定位置。调用方需要新内存或希望直接访问已有内存时，使用 MemoryEngine。
+DataFabric 包含两个可独立使用的引擎。需要把数据搬到指定的 DRAM、HBM 或 SSD 时，直接创建 `TransferEngine`。需要跨节点分配内存或直接访问共享页时，直接使用 `MemoryEngine`。两者可以通过同一个 `Buffer` 协作。
+
+- **只做传输**　从 [调用示例](P0_API设计.md) 开始。TE 可登记已有地址、分配本地传输内存和接入文件段。
+- **只用全局内存**　从 [MemoryEngine](memory_engine/README.md) 开始。申请和归还内存、借用视图均不要求启动 TE。
+- **共用内存**　先看 [Buffer 的归属与登记](buffer/详细设计.md)，再看[概要设计](概要设计.md)第 1.3、7.2 节。TE 解除登记后，原所有者还要确认其他访问结束才能回收。
 
 ## 推荐阅读顺序
 
@@ -21,7 +25,7 @@ DataFabric 为 DRAM、HBM 和 SSD 提供数据搬运能力，并支持跨节点�
 - `FileSegment` 组织文件和块设备，`FileID` 选择成员。DataSystem 负责 SSD 池化、放置和跨节点协调。持有分配权的提供方在指定 `File` 内分配和回收 `StorageExtent`，供 KV Cache 和 Spill 共用。
 - 每个普通搬运请求至少有一端是本地可用内存。`READ` 读入本地地址，`WRITE` 从本地地址写出。两种介质均通过 `TransferSync` 或 `TransferAsync` 提交。TE 报告传输完成、可见性和访问结束，分配方负责空间回收。持久化是独立可选能力。
 - MemoryEngine 负责跨节点内存分配与直接访问。注册内存、对外发布和允许引擎分配容量分别授权。
-- 共享登记表记录身份、访问权限和未结束的使用。一次等待超时不能证明后端已停止访问。
+- 各引擎管理自身的访问记录。共用同一分配时，通过 `Buffer` 内部状态跟踪占用。一次等待超时不能证明后端已停止访问。
 
 ## 文档范围
 
