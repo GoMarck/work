@@ -2,24 +2,26 @@
 
 `Transport` 是 TransferEngine（TE）的传输后端扩展点。一个实例实现它能独立完成的一步搬运，例如从文件读到 DRAM、从本机 DRAM 写入远端 HBM，或从文件直接读入 HBM。**TE 组织整条路径，后端对自己受理的每一次搬运负责。** 一步可以由多条原生命令完成。
 
-一个实例可以服务多个端点和对端。TE 只依赖三件事。`Query` 判断一段具体数据能否沿给定方向搬运，`Bind` 固定单个端点的访问依据，`Submit` 接管一次或多次搬运。后端自行准备和复用连接、队列、设备流，通过 `Poll` 返回每次尝试的结果。完整接入过程见 [UB 与 HIXL 适配示例](UB与HIXL适配.md)。
+一个实例可以服务多块内存、多个文件和多个对端。`Bind` 为已有的内存或文件描述准备后端资源。`Query` 和 `Submit` 使用同一种 `Operation`。后端按需复用连接、队列和设备流，通过 `Poll` 返回每次尝试的结果。完整接入过程见 [UB 与 HIXL 适配示例](UB与HIXL适配.md)。
 
 ## 1. 从请求到后端操作
 
-调用方提交[公开请求](../P0_API设计.md)。TE 按方向确定源和目的，校验授权，选择一条满足约束的路径，并按后端限制分片。各阶段按每次尝试分配独立的 `attemptId`，在该运行时内不复用。请求下标、阶段依赖、剩余预算和重试记录由 TE 保存。
+TE 解析[公开请求](../P0_API设计.md)中的地址、段和文件成员，校验授权并固定本次访问依赖的登记记录。每一步都以**执行方的一块本地内存**为 `local`，以另一块内存或一个文件成员为 `target`。`READ` 从 `target` 读入 `local`，`WRITE` 从 `local` 写到 `target`。两块内存都在本地时，由 TE 选择本步的本地缓冲和目标缓冲。
 
-| 读取场景 | TE 下发的操作 | 后端看到的端点 |
-| --- | --- | --- |
-| 远端 DRAM 到本地 HBM | 支持设备直写的网络后端执行一步 | 已导入的远端内存与本地设备内存 |
-| 本机文件到 HBM | 可直达时由存储后端执行一步 | 文件与已登记的设备内存 |
-| 本机文件经 DRAM 到 HBM | 文件读完成后，设备拷贝后端再执行一步 | 第一步是文件和主机内存，第二步是主机和设备内存 |
-| A 的私有 SSD 到 B 的 HBM | A 的执行方读盘，数据就绪后由网络后端写 B 的 HBM | A 使用自己的文件绑定，网络后端只接收内存端点 |
+| 用户读取场景 | 执行方及本步方向 | `local` | `target` |
+| --- | --- | --- | --- |
+| 远端 DRAM 到本地 HBM | 接收方 `READ` | 本机 HBM | 导入的远端 DRAM |
+| 文件直接读入 GPU | 可直接打开文件的节点 `READ` | 本机 HBM | 文件成员 |
+| 文件经主机内存读入 GPU | 本机先 `READ`，再 `WRITE` | 两步共用同一块 DRAM | 第一步是文件，第二步是 HBM |
+| A 的私有 SSD 到 B 的 HBM | A 先 `READ`，再向 B `WRITE` | A 的中转 DRAM | 第一步是 A 的文件，第二步是 B 的 HBM |
+
+每一步可以继续分片。TE 保存公开请求下标、阶段依赖、剩余预算和在途引用，提交时为每次尝试分配独立的 `attemptId`。同一登记记录可跨分片和请求复用。
 
 一个后端可以在内部管理硬件队列、原生批次和必要的设备同步。需要另一个后端才能完成的操作由 TE 编排。不得在插件内递归提交公开请求、替换成员、申请业务区间或自行发布副本。存储后端只实现文件与内存的组合即可。
 
 ## 2. C++17 接口
 
-声明位于公开 API 的 `datasystem::transfer` 命名空间下。`FileID` 和 `DataFabric` 取自[公开声明](../P0_API设计.md)，`StatusCode` 沿用 `datasystem/utils/status.h`。这是进程内源代码接口，动态加载边界可另行适配。接口中不出现厂商 SDK 类型。
+声明位于公开 API 的 `datasystem::transfer` 命名空间下。`Request`、`SegmentID`、`FileID` 和 `DataFabric` 取自[公开声明](../P0_API设计.md)，`StatusCode` 沿用 `datasystem/utils/status.h`。这是进程内源代码接口，动态加载边界可另行适配。接口中不出现厂商 SDK 类型。
 
 ```cpp
 #include <cstddef>
@@ -33,41 +35,46 @@ namespace datasystem::transfer {
 namespace backend {
 
 using Bytes = std::vector<std::byte>;
-using BindingId = uint64_t;
 using AttemptId = uint64_t;
 
-struct Memory {
+struct BufferDesc {
     enum class Kind { DRAM, HBM };
+    uint64_t address, length;
+    uint64_t registrationBase, registrationLength;
     Kind kind;
-    uint64_t address;
     int32_t device;
-};
-
-struct File {
-    FileID fileId;
-    uint64_t offset;
-};
-
-struct Endpoint {
-    BindingId id;
-    std::variant<Memory, File> resource;
-    uint64_t length;
     bool local, readable, writable;
-    Bytes descriptor;
+    uint64_t generation;
+    const Bytes *Attributes(const std::string &backend) const;
+};
+
+struct FileDesc {
+    SegmentID segmentId;
+    FileID fileId;
+    uint64_t capacity, baseOffset, alignment;
+    bool local, readable, writable;
+    uint64_t generation;
+    const Bytes *Attributes(const std::string &backend) const;
+};
+
+using DescRef = std::variant<const BufferDesc *, const FileDesc *>;
+
+struct Operation {
+    Request::OpCode opcode;
+    const BufferDesc *local;
+    uint64_t localOffset;
+    DescRef target;
+    uint64_t targetOffset;
+    uint64_t length;
+    AttemptId attemptId = 0;
+    uint64_t timeoutUs = 0;
+    bool allowHostStaging = true;
 };
 
 struct Limits {
-    uint64_t srcAlignment = 1, dstAlignment = 1, lengthAlignment = 1;
+    uint64_t localAlignment = 1, targetAlignment = 1, lengthAlignment = 1;
     uint64_t maxBytes = UINT64_MAX;
     bool mayStageInHost = true;
-};
-
-struct Operation {
-    AttemptId attemptId;
-    BindingId src, dst;
-    uint64_t srcOffset, dstOffset, length;
-    uint64_t timeoutUs;
-    bool allowHostStaging = true;
 };
 
 struct Completion {
@@ -82,11 +89,9 @@ class Transport {
 public:
     virtual ~Transport() = default;
     virtual StatusCode Start() = 0;
-    virtual StatusCode Query(const Endpoint &src, uint64_t srcOffset,
-                             const Endpoint &dst, uint64_t dstOffset,
-                             uint64_t length, Limits *out) const = 0;
-    virtual StatusCode Bind(const Endpoint &ep, Bytes *exportData) = 0;
-    virtual StatusCode Unbind(BindingId id) = 0;
+    virtual StatusCode Query(const Operation &op, Limits *out) const = 0;
+    virtual StatusCode Bind(DescRef desc, Bytes *exportData = nullptr) = 0;
+    virtual StatusCode Unbind(DescRef desc) = 0;
     virtual void Submit(const Operation *ops, size_t count,
                         StatusCode *accepted) = 0;
     virtual StatusCode Poll(Completion *out, size_t capacity, size_t *count) = 0;
@@ -101,79 +106,84 @@ StatusCode RegisterTransport(DataFabric &fabric, const std::string &name,
 } // namespace datasystem::transfer
 ```
 
-除 `Cancel` 外，所有虚函数均须实现。不需要设备初始化或注册时，`Start` 可直接返回 `K_OK`，`Bind` 只保存访问依据。各接口不向外抛出异常。除明确标为可空的 `exportData` 外，TE 提供有效的输入和输出缓冲。参数、数组和输出指针只在本次调用期间有效。后端复制异步执行所需的元数据，持有登记引用，不能保存调用方的临时描述或输出指针。
+除 `Cancel` 外，所有虚函数均须实现。不需要设备初始化或注册时，`Start` 可直接返回 `K_OK`，`Bind` 只保存访问依据。各接口不向外抛出异常。除明确标为可空的 `exportData` 外，TE 提供有效的输入和输出缓冲。调用方的 `Operation` 数组和输出指针只在本次调用期间有效。异步执行时复制所需的操作字段。指向登记记录的只读指针由运行时按第 2.2 节保持有效。
 
 ### 2.1 装配与进度
 
 | 接口 | 开发者需要实现的行为 | 结果和调用方动作 |
 | --- | --- | --- |
-| `RegisterTransport(fabric, name, instance)` | 由运行时实现。`fabric` 是目标运行时，`name` 在运行时内唯一，用于匹配后端描述和诊断。传入 `unique_ptr` 时转移所有权，私有配置和本地登记表的访问入口在构造时注入 | 成功返回 `K_OK`。空名称或空实例返回 `K_INVALID`，重名返回 `K_DUPLICATED`。失败不安装实例 |
+| `RegisterTransport(fabric, name, instance)` | 由运行时实现。`fabric` 是目标运行时，`name` 在运行时内唯一，用于匹配后端描述和诊断。传入 `unique_ptr` 时转移所有权，私有配置在构造时注入，TE 直接传入已解析的资源描述 | 成功返回 `K_OK`。空名称或空实例返回 `K_INVALID`，重名返回 `K_DUPLICATED`。失败不安装实例 |
 | `Start()` | 由运行时在装配期间调用一次。初始化设备上下文、工作线程、队列和完成通知，准备好接收查询和绑定 | `K_OK` 后方可调度。失败时回滚已申请资源，注册入口返回启动错误并销毁该实例，其他实例继续工作 |
 
 TE 对同一实例串行调用接口，不保证线程固定。不同实例可并行。后端将需要线程亲和性的操作交给所属线程。启动后，接口调用不得等待设备完成、连接建立、线程池名额或其他在途操作排空。慢注册和打开设备可按第 2.4 节异步推进。后台回调只更新后端私有状态，不直接回调 TE。
 
 TE 持续推进待绑定和已受理工作，不依赖应用调用 `Wait`。后端须保证已接管工作的进度，完成队列满时保留尚未交付的结果并限制新受理量。`Query` 不预留额度。后台任务与回调须先登记尝试编号和所持引用，再使工作对设备或工作线程可见，防止快速完成先于记录建立。
 
-### 2.2 端点及参数
+### 2.2 资源描述、位置和有效期
 
-| 字段 | 参数来源和含义 |
+`BufferDesc` 和 `FileDesc` 是运行时登记或导入记录中供后端读取的部分。`DescRef` 只表示其中一种非空只读指针。后端直接使用所传记录，不需要回查 TE 的公共登记表。
+
+| 字段 | 含义 |
 | --- | --- |
-| `Endpoint.id` | TE 分配的 `BindingId`。在该运行时内标识一个已校验的端点及其授权版本，TE 按后端实例分别保存绑定。查询前即分配，可在绑定前使用。变更身份、代次、权限或范围时使用新编号 |
-| `resource` | `Memory.address` 是授权起点在所属地址域内的地址，`kind` 为 DRAM 或 HBM，`device` 为所属设备编号，无关联设备时为 -1。`File.fileId` 在段发布实例内唯一，`File.offset` 是授权起点在该成员内的字节偏移 |
-| `length`、`readable`、`writable` | 授权字节数及读写权限。源须可读，目的须可写。底层物理注册可能更大，不能扩大授权 |
-| `local` | 执行方可从本地登记表解析该端点时为真，包括本地可打开的共享文件。网络传输的远端内存为假。该值相对于本步的执行方确定 |
-| `descriptor` | 本地端点由运行时按 `id` 提供登记引用，字节串可为空。远端端点携带已由控制面验证的后端描述，按后端名称和格式版本解析。进程私有句柄只保存在创建进程 |
+| `BufferDesc.address / length` | 内存描述覆盖的起始地址和字节数。`kind` 与 `device` 描述介质和设备，无关联设备时为 -1 |
+| `registrationBase / registrationLength` | 该内存所属底层登记区的起点和长度，须覆盖可见范围。后端按实际设备注册范围保存原生句柄及对应基址，可跨多个逻辑缓冲复用 |
+| `FileDesc.segmentId / fileId` | 当前运行时的段引用和段内文件成员。`FileDesc` 对应整个成员，同一成员中的多个 `StorageExtent` 共用一份描述 |
+| `capacity / baseOffset / alignment` | 成员可寻址字节数、成员在底层文件或设备中的起点、基础字节对齐。具体后端的额外限制由 `Query` 给出 |
+| `local / readable / writable` | 资源在本步执行节点能否本地解析、是否可读、是否可写。本地可打开的共享文件也可以是 `local`。源须可读，目的须可写 |
+| `generation` | 该记录对应的资源代次，结合所属实例及地址域或段发布实例判断有效性。物理登记更新、业务分配复用与授权变更分别校验 |
+| `Attributes(backend)` | 运行时按注册的后端名称提供只读属性，缺少时返回 `nullptr`。本地属性可描述地址域、分配来源、设备上下文或文件访问依据。远端属性含经验证的对端实例、版本和导入数据。字节串与记录同寿命，进程私有句柄不能跨进程传递 |
 
-运行时在调用 `Query` 前建立 `id` 和登记记录的对应关系，直至放弃未绑定候选或 `Unbind` 成功后才撤销。内存记录提供实际登记起点、长度、地址域、分配来源、设备上下文和代次。文件记录提供发布实例、成员映射、访问方式及本地文件或设备引用。后端通过构造时注入的只读查找入口按 `id` 取得这些信息。绑定成功后须保持所依赖的记录有效。远端记录须能确定对端实例、获准范围、权限代次及后端所需凭据。禁止仅凭数值地址、设备号或 `FileID` 命中旧条目。
+**授权与持有。** TE 与受信执行方在受理时同时校验发布、权限、分配代次和范围，取得实际访问所需的引用。共享登记可以大于本次授权。后端仅可访问操作指定的字节，扩读或读改写若超出授权须另行获得许可。TE 持有在途引用直至收到终态，空间归还仍由所有者决定。
 
-`srcOffset`、`dstOffset` 始终是相对各自授权起点的字节偏移，`length` 是本次搬运的字节数。TE 和后端都按下列顺序检查两端，换算原生地址时再检查加法溢出和参数宽度。
+**描述稳定性。** 运行时为记录提供稳定地址。只做查询时至少覆盖本次调用。`Bind` 成功或进入准备中后，运行时保持同一份记录及其依赖有效，直至该后端 `Unbind` 成功或准备失败且已回滚。更新登记或导入信息时发布新的只读记录，旧记录单独排空。后端可以在持有期间按对象地址复用状态，必须在解绑成功前清除关联。跨进程重新构造记录，不能用进程内指针、裸地址、文件句柄数值或单独的 `FileID` 识别旧资源。
 
-```text
-length > 0
-offset <= endpoint.length
-length <= endpoint.length - offset
-内存位置 = Memory.address + offset
-存储位置 = 成员在底层设备中的起点 + File.offset + offset
-```
+**操作坐标。** `Operation.local` 必须指向执行方本地的 `BufferDesc`。`localOffset` 和 `targetOffset` 均相对各自描述起点，以字节计。TE 将公开请求转换为本步操作时，内存地址先校验不低于对应起点再相减，文件偏移沿用成员坐标。公开请求和内部操作的内存目标坐标不同。
+
+| 位置 | TE 生成操作偏移 | 后端还原实际位置 |
+| --- | --- | --- |
+| 本地内存 | 本地访问地址减 `local->address` | `local->address + localOffset` |
+| 目标内存 | 目标发布地址减目标 `BufferDesc.address` | `address + targetOffset` |
+| 目标文件或设备 | 从成员起点计算的字节偏移 | `baseOffset + targetOffset` |
+
+两端分别检查 `length > 0`、`offset <= size` 和 `length <= size - offset`。内存的 `size` 取 `length`，文件的 `size` 取 `capacity`。再检查授权子区间、实际地址加法溢出、对齐和原生参数宽度。
 
 ### 2.3 Query 只读判断候选区间
 
-`Query(src, srcOffset, dst, dstOffset, length, out)` 按源到目的的方向判断一步搬运。源和目的由本步的实际数据流决定，不能直接套用公开请求的读写方向。禁止创建连接、做物理注册、发送 I/O 或修改绑定。可在绑定前调用，绑定后可读取缓存的设备和登记信息。只有 `K_OK` 时 `*out` 有效，后端须完整填写。
+`Query(op, out)` 根据本步的 `opcode`、两份描述、偏移、长度和中转约束判断可行性。查询时 `attemptId` 可以为 0。禁止创建连接、做物理注册、发送 I/O 或修改绑定。可在绑定前调用，绑定后可读取缓存的设备和登记信息。只有 `K_OK` 时 `*out` 有效，后端须完整填写。
 
 | 结果 | 后端判断 | TE 行为 |
 | --- | --- | --- |
 | `K_OK` | 该方向存在可用实现，返回限制。无需保证此时有空闲队列或现成连接 | 检查实际起点、长度、上限及中转限制，满足后才能提交 |
-| `K_NOT_READY` | 缺少仅在绑定后才能得到的静态信息，如文件系统能力 | 只对候选端点执行 `Bind` 后复查。两端已绑定仍无法判断时排除该路径，不循环探测 |
+| `K_NOT_READY` | 缺少仅在绑定后才能得到的静态信息，如文件系统能力 | 对候选操作依赖的资源执行 `Bind` 后复查。两端已绑定仍无法判断时排除该路径，不循环探测 |
 | `K_NOT_SUPPORTED` | 组合、布局、方向或执行位置不支持 | 排除该候选，可尝试相同授权位置的其他路径 |
 | `K_INVALID`、`K_NOT_AUTHORIZED`、`K_NOT_FOUND` | 参数越界、权限不足或授权记录已失效 | 终止该项或交由宿主刷新位置，禁止以换后端绕过校验 |
 
-`srcAlignment`、`dstAlignment`、`lengthAlignment` 和 `maxBytes` 均为正字节数。前两项按换算后的实际位置判定。若底层起点仅后端可见，后端负责校验并拒绝无法执行的布局。超出单次上限时可返回 `K_OK` 及上限供 TE 切分。TE 必须对最终分片重新判断，尤其是尾片。`maxBytes` 约束一次 `Operation`，后端可在内部执行多条原生命令。
+`localAlignment`、`targetAlignment`、`lengthAlignment` 和 `maxBytes` 均为正字节数。前两项按换算后的实际位置判定。若底层起点仅后端可见，后端负责校验并拒绝无法执行的布局。超出单次上限时可返回 `K_OK` 及上限供 TE 切分。TE 必须对最终分片重新判断，尤其是尾片。`maxBytes` 约束一次 `Operation`，后端可在内部执行多条原生命令。
 
 `mayStageInHost` 表示执行该区间时是否可能使用额外主机内存中转。不能保证时返回 `true`。例如同一文件到同一 GPU，不同长度可能触发不同的 [cuFile 兼容路径](https://docs.nvidia.com/gpudirect-storage/api-reference-guide/usage.html)。部署禁止中转时，TE 排除可能中转的候选和路径中的显式主机中转，并在每步设置 `allowHostStaging = false`。后端在实际派发前复核。若执行条件已改变，只能拒绝该路径或返回已接管操作的失败结果，禁止静默中转。
 
 多步路径须使用同一块实际中转缓冲验证相邻两步。先确认读盘后端能写入该缓冲、网络后端能读出该缓冲，再开始该窗口的读盘。只验证两端都支持 DRAM 无法证明缓冲可共用。
 
-### 2.4 Bind 绑定单个端点
+### 2.4 Bind 准备一份资源描述
 
-`Bind(ep, exportData)` 将 `ep.id` 关联到一个可复用的端点。两端的绑定顺序任意，单个绑定可以服务多条连接。它只承诺该端点可被后续操作引用，具体连接和执行队列由后端按需准备。
+`Bind(desc, exportData)` 在资源登记、导入或首次使用时调用。运行时按后端实例和描述复用成功结果。一次绑定可服务多次传输，绑定次序任意。与特定对端、设备或线程有关的连接、队列和流由后端按需准备。
 
-- **本地端点。** 按登记引用取得或复用内存注册、文件或设备句柄。`exportData == nullptr` 表示只在本地使用。提供方需要发布时传入非空指针，后端在成功时写入可授权转交的描述。无需附加数据时写空串。控制面负责认证和分发，后端不得导出超范围的访问权。
-- **远端端点。** `exportData` 为空指针。校验并保存 `descriptor`、对端身份和代次。依赖具体连接才能完成的原生导入可推迟到执行阶段。导入描述不授予分配、回收或转授权能力。
-- **复用。** 逻辑绑定按授权区分，物理登记按实际范围、设备上下文和代次复用。撤销一个子区间不能使其他授权失效。若硬件只能授权整个登记区，跨隔离域访问须改用受信代理或拒绝。
+- **本地内存。** 从 `BufferDesc` 取得实际登记范围，注册或复用设备资源。仅需普通内存访问的实现可直接使用已校验的描述。
+- **文件或块设备。** 从 `FileDesc` 取得成员映射和访问依据，打开或引用本地句柄。不能执行文件操作的后端返回 `K_NOT_SUPPORTED`。
+- **导入与导出。** 远端导入及无需导出时 `exportData == nullptr`。导入方校验后端属性、对端实例和代次。依赖连接的原生导入可推迟到执行阶段。提供方需要导出时传非空指针，成功后写入可交给控制面的后端描述，无附加数据时写空串。已绑定的本地资源首次需要导出时可补取描述，复用原生登记。控制面按授权分发。若硬件凭据覆盖更大区域，跨隔离域时须使用受限凭据、受信代理或拒绝访问。
 
-| 返回值 | 绑定状态和后续动作 |
+| 返回值 | 状态和后续动作 |
 | --- | --- |
-| `K_OK` | 绑定可用，TE 缓存并复用。切换发布身份或新增授权使用新编号 |
-| `K_NOT_READY` | 后端已保留准备状态，尚不能提交。TE 以同一编号、相同端点和相同导出要求重试 `Bind`，后端只查询或推进原工作。放弃时调用 `Unbind` 收尾 |
-| `K_TRY_AGAIN` | 没有接管准备工作或保留引用，TE 可按预算退避重试 |
-| `K_DUPLICATED` | 编号已绑定或与正在准备的参数冲突，原记录不变 |
-| 其他失败 | 不留下本次可提交的绑定，回滚本次部分登记。描述格式不支持返回 `K_NOT_SUPPORTED`，过期记录返回 `K_NOT_FOUND`，越权返回 `K_NOT_AUTHORIZED`，参数非法返回 `K_INVALID` |
+| `K_OK` | 本实例可引用该记录。重复绑定同一记录不重复注册或增加解绑次数 |
+| `K_NOT_READY` | 后端保留准备状态。TE 用原记录及相同导出要求重试，后端只推进原工作。放弃准备时以该记录调用 `Unbind` |
+| `K_TRY_AGAIN` | 本次未接管准备工作，TE 可在预算内退避重试 |
+| 其他失败 | 回滚本次部分登记，已有可用记录不受影响。格式或类型不支持返回 `K_NOT_SUPPORTED`，失效返回 `K_NOT_FOUND`，越权返回 `K_NOT_AUTHORIZED`，参数非法返回 `K_INVALID` |
 
-非成功返回时不得使用导出结果。后台准备不能持有 `exportData` 指针。已进入撤销的编号不能重新激活。
+非成功返回时不得使用导出结果。后台准备不能持有 `exportData` 指针。撤销中的记录不再接受新的绑定或提交。独立授权的撤销先停止相关新访问并满足必要的硬件撤权条件，不能直接注销仍被其他访问使用的物理登记。
 
 ### 2.5 Submit 逐项接管
 
-`Operation.src` 和 `dst` 分别引用本实例已绑定的源和目的。`attemptId` 由 TE 为每次尝试分配，重试时更换。偏移及长度遵循第 2.2 节。`timeoutUs` 是进入 `Submit` 时本步剩余的微秒预算，0 仅代表不限时。`allowHostStaging` 是 TE 根据部署要求派生的内部硬约束，`true` 表示允许额外主机中转。两端本身使用 DRAM 不等于发生额外中转。
+`Operation.local` 和 `target` 均须已在本实例绑定。`attemptId` 是 TE 为每次尝试分配的非零编号，运行时内不复用，重试时更换。偏移及长度遵循第 2.2 节。`timeoutUs` 是进入 `Submit` 时本步剩余的微秒预算，0 仅代表不限时。`allowHostStaging` 是 TE 根据部署要求派生的内部硬约束，`true` 表示允许额外主机中转。两端本身使用 DRAM 不等于发生额外中转。
 
 TE 不派发已过期的操作。后端在入口按单调时钟记录预算，扣除内部排队、重连和等待额度所耗时间。缺少执行上下文时可在接管后异步准备，或在未接管时明确退回。原生派发前复核绑定版本、权限、有效地址、方向、限制及剩余时间。接管后、原生派发前已过期，返回 `K_RPC_DEADLINE_EXCEEDED`、`UNCHANGED` 和 0 字节的终态。已派发的操作遵循第 2.6 节。
 
@@ -209,8 +219,8 @@ TE 不派发已过期的操作。后端在入口按单调时钟记录预算，�
 | 接口 | 输入及行为 | 返回值和责任 |
 | --- | --- | --- |
 | `Cancel(attemptId)` | 仅尝试取消该次已受理的操作，重复调用不增加终态。禁止为取消一项而破坏其他请求 | `K_OK` 表示接收取消意图，仍等原操作的 `Poll`。不支持独立取消返回 `K_NOT_SUPPORTED`，未知或已交付编号返回 `K_NOT_FOUND`。已确认取消用 `K_RPC_CANCELLED`，与正常完成竞争时返回真实执行结果 |
-| `Unbind(id)` | TE 先停止新引用并满足撤权条件。后端撤销准备中的或已完成的绑定，解除本次引用，最后一个引用离开后才能释放共享登记 | `K_OK` 后不再使用该绑定。仍在准备、访问、清理或有终态未取走时返回 `K_NOT_READY`，由 TE 推进后重试。未知编号返回 `K_NOT_FOUND`。无法证明撤销安全时报告错误并隔离相关资源 |
-| `Quiesce()` | TE 停止新绑定和提交后调用。后端停止接管，收尾待绑定工作并排空已接管的操作。可重复调用 | 未排空或终态未取走时返回 `K_NOT_READY`，TE 继续 `Poll` 并重试。`K_OK` 后不再产生新访问或完成，TE 再 `Unbind` 剩余编号并销毁实例。无法证明排空时保留引用并上报，禁止按成功卸载 |
+| `Unbind(desc)` | TE 先停止新引用并满足撤权条件。后端撤销准备中的或已完成的绑定，解除本次引用，最后一个引用离开后才能释放共享登记 | `K_OK` 后不再使用该绑定。仍在准备、访问、清理或有终态未取走时返回 `K_NOT_READY`，由 TE 推进后重试。未绑定的描述返回 `K_NOT_FOUND`。无法证明撤销安全时报告错误并隔离相关资源 |
+| `Quiesce()` | TE 停止新绑定和提交后调用。后端停止接管，收尾待绑定工作并排空已接管的操作。可重复调用 | 未排空或终态未取走时返回 `K_NOT_READY`，TE 继续 `Poll` 并重试。`K_OK` 后不再产生新访问或完成，TE 再 `Unbind` 剩余记录并销毁实例。无法证明排空时保留引用并上报，禁止按成功卸载 |
 
 停止接管后，新 `Bind` 和新 `Submit` 项返回 `K_SHUTTING_DOWN`。停机过程中仍须支持 `Poll`、`Cancel` 和 `Unbind`。TE 依据停止原因、原操作结果和时限形成公开状态。解除物理登记与业务空间归还分别执行，TE 不调用分配器归还业务空间。
 
@@ -221,7 +231,7 @@ TE 不派发已过期的操作。后端在入口按单调时钟记录预算，�
 | 能力 | 按源和目的的介质、设备、地址域、可达性及方向判断。单向能力不能推导出反向能力 |
 | 本地绑定 | 根据授权记录取得实际登记范围，注册或复用设备资源。较大的底层登记不能放宽逻辑边界 |
 | 远端绑定 | 保存对端授权描述和访问凭据，失效后停止新提交。连接可跨绑定复用，派发前校验其覆盖本次两端登记 |
-| 执行 | 按 `Memory.address + 操作偏移` 寻址。队列对、网卡、设备流和厂商事件由各后端管理 |
+| 执行 | 按 `BufferDesc.address + 操作偏移` 寻址。队列对、网卡、设备流和厂商事件由各后端管理 |
 | 完成 | 本地发送完成不足以证明远端可见时，补充远端确认或设备同步后再交付成功 |
 
 设备内存写入成功后，消费者按约定同步并随后提交的工作应能读取新数据。后端负责在交付终态前完成所需的设备同步或远端确认。并发运行且未参与同步的算子不在保证范围内。文件写入成功保证约定读路径可见，持久化由独立能力保证。
@@ -230,13 +240,13 @@ TE 不派发已过期的操作。后端在入口按单调时钟记录预算，�
 
 ## 4. SSD 后端
 
-文件端同样按候选区间查询、按端点绑定、按尝试提交和交付结果。`FileID` 只在确定的段发布实例内唯一。绑定时由提供方将已验证的段、成员、授权起点、访问方式和代次解析为本次端点。后端按 `BindingId` 查询本地文件或设备上下文，不能单独以 `FileID` 作为跨段缓存键。
+`Operation.target` 持有 `const FileDesc *` 时，`READ` 将选定成员的数据读到本地内存，`WRITE` 从本地内存写入该成员。后端使用已确认的段发布实例、成员、资源代次及本地文件或设备上下文。空间分配、业务版本发布和可选持久化独立处理。
 
 ### 4.1 位置换算
 
-`File.offset` 表示授权起点在成员内的字节偏移。TE 从公开的 `targetOffset` 扣除该起点得到操作偏移。后端加回一次 `File.offset`，再按成员映射加上底层子空间起点。内存端遵循同样的基址换算。读操作的文件在源端，写操作的文件在目的端。
+同一文件成员中的多份分配共用 `FileDesc`。授权从成员内 8 MiB 开始，读取其中偏移 64 KiB 处的 8 KiB，公开请求与本步 `Operation.targetOffset` 均为 `8 MiB + 64 KiB`。授权起点只参与校验。若 `baseOffset = 0`、逻辑块大小为 4 KiB，则起始 LBA 为 2064，块数为 2。若成员从底层设备 4 MiB 处开始，则加上这一次映射偏移后起始 LBA 为 3088。
 
-例如授权从成员内 8 MiB 开始，读取其中偏移 64 KiB 处的 8 KiB。公开请求使用 `targetOffset = 8 MiB + 64 KiB`，后端操作的 `srcOffset = 64 KiB`。若成员从命名空间第 0 字节开始，逻辑块大小为 4 KiB，则起始 LBA 为 2064，块数为 2。
+对已登记的 GPU 缓冲，若实际注册基址为 G，`BufferDesc.address = G + 128 KiB`，`localOffset = 4 KiB`，则传给 cuFile 的基址仍为 G，缓冲偏移为 132 KiB。文件偏移单独计算。
 
 ### 4.2 原生接口适配
 
@@ -255,5 +265,5 @@ TE 不派发已过期的操作。后端在入口按单调时钟记录预算，�
 3. 验证完成乱序、短读、未知写入结果、取消后原操作成功、取消不受支持、单项超时与迟到完成。任何时候都不能提前解除仍被使用的绑定。
 4. 禁止主机中转时排除可能中转的后端和显式主机中转路径。仅支持文件到 DRAM 的后端可与设备拷贝后端组合，返回一个公开请求结果。
 5. 验证启动失败、设备移除、轮询故障、未排空时的 `Quiesce` 和最终解绑。后端销毁时不得遗留可访问调用方空间的工作。
-6. 同一对端点变更偏移或长度，验证对齐、直达判断、分片后的尾片和派发前条件变化。两步均支持 DRAM 但无法共用一块缓冲时，禁止直接串联。
-7. 慢绑定期间其他请求仍能收取终态。重复 `Bind` 不重复注册，放弃时可撤销。共享物理登记的两个授权独立解绑。端点绑定成功后改变连接代次，验证旧连接不执行新访问。
+6. 对同一组内存或文件描述变更偏移或长度，验证对齐、直达判断、分片后的尾片和派发前条件变化。两步均支持 DRAM 但无法共用一块缓冲时，禁止直接串联。
+7. 慢绑定期间其他请求仍能收取终态。重复 `Bind` 不重复注册，放弃时可撤销。两个缓冲共享物理登记时可独立解绑。资源绑定成功后改变连接代次，验证旧连接不执行新访问。
