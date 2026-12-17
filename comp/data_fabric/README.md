@@ -4,7 +4,7 @@
 
 ## TransferEngine
 
-首次阅读建议先看 [TE 的职责边界](transfer_engine/概要设计.md#21-顶层设计原则与职责边界)和[系统位置图](transfer_engine/概要设计.md#22-transferengine-在系统中的位置)。
+首次阅读建议先看 [TE 的职责边界](transfer_engine/概要设计.md#21-顶层设计原则与职责边界)、[系统位置图](transfer_engine/概要设计.md#22-transferengine-在系统中的位置)和[两端建链与数据传输时序](transfer_engine/概要设计.md#26-从两端建链到数据传输)。
 
 - 使用 TE 时，先了解[段与请求](transfer_engine/概要设计.md#23-调用方如何描述一次传输)，再看[使用场景](transfer_engine/概要设计.md#3-典型使用场景)和[用户接口](transfer_engine/概要设计.md#4-transferengine-用户接口)。
 - 在 DataSystem 中使用 TE，可看 [Set 与 Get 接入示例](transfer_engine/概要设计.md#6-datasystem-接入示例)。
