@@ -1,5 +1,7 @@
 # DataFabric 设计
 
+先看[总体设计第 1 章](概要设计.md#1-组件定位与职责边界)了解分配与传输的分工，再看 [TE 与两类分配器的协作](transfer_engine/概要设计.md#45-与内存和-ssd-分配器协作)。
+
 ## TransferEngine
 
 应用开发者可以先看[使用场景](transfer_engine/概要设计.md#3-典型使用场景)和[用户接口](transfer_engine/概要设计.md#4-transferengine-用户接口)。在 DataSystem 中使用 TE，可看 [Set 与 Get 接入示例](transfer_engine/概要设计.md#6-datasystem-接入示例)。接入新协议时，从 [Transport 设计与接入](transfer_engine/概要设计.md#52-transport-设计与接入)和 [UB 示例](transfer_engine/概要设计.md#ub-接入示例)开始。
@@ -13,13 +15,13 @@
 
 ## 系统架构与其他模块
 
-应用可以通过 `BufferAllocator` 申请本地内存，也可将框架已有的内存直接登记到 TE。持盘方通过 `File` 申请和归还 SSD 区间，通过 `FileSegment` 登记已有文件。DataSystem 负责跨节点容量调度和数据放置。
+`BufferAllocator` 交付内存 `Buffer`，`StorageAllocator` 交付存储区间 `Extent`。宿主向 TE 登记资源并保持分配有效。TE 解析位置、选择路径并报告传输结果。DataSystem 负责跨节点容量调度和数据放置。
 
 - [BufferAllocator 设计](buffer/详细设计.md)说明原生分配、池化分配和归还条件。[FabricMem 多设备示例](buffer/详细设计.md#3-fabricmem-多设备分配)说明如何按设备分块并复用注册。
 - [DataFabric 总体设计](概要设计.md)说明本地分配、传输与 DataSystem 的协作。
 - [内存段与文件段](segment/详细设计.md)说明如何发布授权范围。
 - [MemoryEngine](memory_engine/README.md)简述后续跨节点分配与直接访问的边界。
-- [File 与 SSD 空间管理](storage/详细设计.md)说明 `File` 对外接口、`FileAllocator` 内部契约和[文件位置到传输位置的换算](storage/详细设计.md#2-文件登记与访问定位)。
+- [StorageAllocator 与 SSD 空间管理](storage/详细设计.md)说明单节点多盘管理、NVMe 命名空间和[从分配位置到传输位置的换算](storage/详细设计.md#2-从分配位置到传输位置)。
 - [待讨论问题](待讨论问题.md)列出需要进一步评审的议题。
 
 文档描述目标设计。首期交付范围和需要在目标硬件上验证的能力见[验收标准](transfer_engine/详细设计.md#7-验收标准)。
