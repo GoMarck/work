@@ -23,7 +23,7 @@
 
 - [BufferAllocator 设计](buffer/详细设计.md)说明原生分配、池化分配和归还条件。[FabricMem 多设备示例](buffer/详细设计.md#3-fabricmem-多设备分配)说明如何按设备分块并复用注册。
 - [DataFabric 总体设计](概要设计.md)说明本地分配、传输与 DataSystem 的协作。
-- [内存段与文件段](segment/详细设计.md)说明如何发布授权范围。
+- [Segment 的发布与访问](segment/详细设计.md)说明如何按 `ip:port` 打开同一提供方的段，复用一个句柄访问已授权的内存和存储。
 - [MemoryEngine](memory_engine/README.md)简述后续跨节点分配与直接访问的边界。
 - [StorageAllocator 与 SSD 空间管理](storage/详细设计.md)说明单节点多盘管理、NVMe 命名空间和[从分配位置到传输位置的换算](storage/详细设计.md#2-从分配位置到传输位置)。
 - [待讨论问题](待讨论问题.md)列出需要进一步评审的议题。
