@@ -1,6 +1,6 @@
 # MemoryEngine 的职责边界
 
-规划中的 MemoryEngine（ME）与 [TransferEngine](../transfer_engine/概要设计.md#22-transferengine-在系统中的位置)（TE）同属引擎层。TE 通过 `Transport` 把数据复制到指定地址，ME 通过内存访问后端（暂称 `MemoryBackend`）为调用方提供已授权内存的访问视图。两个后端位于同一层。
+规划中的 MemoryEngine（ME）与 [TransferEngine](../transfer_engine/概要设计.md#41-transferengine-在系统中的位置)（TE）同属引擎层。TE 通过 `Transport` 把数据复制到指定地址，ME 通过内存访问后端（暂称 `MemoryBackend`）为调用方提供已授权内存的访问视图。两个后端位于同一层。
 
 **直接访问已有内存。** 平台支持映射时，ME 通过 `MemoryBackend` 建立映射。调用方归还视图后，ME 协调解除映射。解除映射只结束相应的访问关系，底层内存仍由原分配方管理。
 

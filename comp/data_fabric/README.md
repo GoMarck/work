@@ -1,21 +1,20 @@
 # DataFabric 设计
 
-先看[总体设计第 1 章](概要设计.md#1-组件定位与职责边界)了解分配与传输的分工，再看 [TE 与两类分配器的协作](transfer_engine/概要设计.md#45-与内存和-ssd-分配器协作)。
+[总体设计](概要设计.md)说明 DataSystem、传输引擎和分配器的职责边界。评审 TransferEngine（TE）时，建议从[概要设计](transfer_engine/概要设计.md)开始。
 
 ## TransferEngine
 
-首次阅读建议先看 [TE 的职责边界](transfer_engine/概要设计.md#21-顶层设计原则与职责边界)、[系统位置图](transfer_engine/概要设计.md#22-transferengine-在系统中的位置)和[内存探测、按需建链与单边读写时序](transfer_engine/概要设计.md#26-从内存探测到单边读写)。
+1. **第 1～3 章，为什么需要 TE。** 先看[现状和问题](transfer_engine/概要设计.md#1-背景与现状)、[设计目标](transfer_engine/概要设计.md#21-设计目标与问题映射)和[职责边界](transfer_engine/概要设计.md#22-设计原则与职责边界)，再对照 [DataSystem 集成和独立使用场景](transfer_engine/概要设计.md#3-典型使用场景)。
+2. **第 4 章，如何完成一次传输。** 从[系统分层](transfer_engine/概要设计.md#41-transferengine-在系统中的位置)、[P2P 运行架构](transfer_engine/概要设计.md#42-transferengine-运行架构)和[核心概念与职责](transfer_engine/概要设计.md#43-核心概念与资源抽象)开始。依次阅读[业务接口](transfer_engine/概要设计.md#44-transferengine-对外接口)、[后端接入](transfer_engine/概要设计.md#45-transport-扩展机制)、[探测与按需建链](transfer_engine/概要设计.md#46-模块交互与传输流程)、[选路与分步执行](transfer_engine/概要设计.md#47-关键设计机制)，最后看 [Set 和 Get](transfer_engine/概要设计.md#48-datasystem-集成设计)。
+3. **第 5～6 章，如何判断问题是否解决。** 核对[接口兼容性与接入变化](transfer_engine/概要设计.md#51-接口兼容性与接入变化)和[超时语义](transfer_engine/概要设计.md#52-超时与结果判定)，再按[验收标准](transfer_engine/概要设计.md#6-设计目标达成分析与验收标准)逐项检查设计目标。
 
-- 使用 TE 时，先了解[段与请求](transfer_engine/概要设计.md#23-调用方如何描述一次传输)，再看[使用场景](transfer_engine/概要设计.md#3-典型使用场景)和[用户接口](transfer_engine/概要设计.md#4-transferengine-用户接口)。
-- 在 DataSystem 中使用 TE，可看 [Set 与 Get 接入示例](transfer_engine/概要设计.md#6-datasystem-接入示例)，再对照[同一条 SSD 写请求的同机与跨机路径](transfer_engine/概要设计.md#63-set-写入-ssd)。
-- 接入新协议时，先看[后端的异步执行方式](transfer_engine/概要设计.md#24-开发者如何接入传输后端)，再看 [Transport 设计与接入](transfer_engine/概要设计.md#52-transport-设计与接入)和 [UB 示例](transfer_engine/概要设计.md#ub-接入示例)。
+[详细设计](transfer_engine/详细设计.md)按接入任务查阅。
 
-| 文档 | 主要内容 |
+| 任务 | 推荐章节 |
 | --- | --- |
-| [概要设计](transfer_engine/概要设计.md) | 对照引入 TE 前后的业务流程，说明内存与 SSD 如何共用读写接口、不同协议如何通过 Transport 独立接入 |
-| [详细设计](transfer_engine/详细设计.md) | 公开接口、执行流程、故障处理、Transport 契约、后端适配与验收标准 |
-
-常用章节　[内存与 SSD 分配器](transfer_engine/概要设计.md#45-与内存和-ssd-分配器协作) · [传输流程](transfer_engine/概要设计.md#51-业务请求与后端操作) · [C++ 声明](transfer_engine/详细设计.md#11-transferengine-公开声明) · [Python 绑定](transfer_engine/详细设计.md#12-python-绑定) · [Transport 契约](transfer_engine/详细设计.md#5-transport-接口契约) · [SSD](transfer_engine/详细设计.md#62-ssd-与块设备) · [UB](transfer_engine/详细设计.md#64-ub-与-urma) · [HIXL](transfer_engine/详细设计.md#65-hixl)
+| 调用 TE | [C++ 声明](transfer_engine/详细设计.md#11-transferengine-公开声明) · [Python 绑定](transfer_engine/详细设计.md#12-python-绑定) · [完成与故障处理](transfer_engine/详细设计.md#4-完成与故障处理) |
+| 集成 SDK 和 Worker | [分配器协作](transfer_engine/概要设计.md#与内存和-ssd-分配器协作) · [内存登记与段访问](transfer_engine/详细设计.md#2-内存登记与段访问) · [Set 和 Get 接入示例](transfer_engine/详细设计.md#35-sdk-与-worker-接入示例) |
+| 适配新通道 | [Transport 契约](transfer_engine/详细设计.md#5-transport-接口契约) · [SSD](transfer_engine/详细设计.md#62-ssd-与块设备) · [UB](transfer_engine/详细设计.md#64-ub-与-urma) · [HIXL](transfer_engine/详细设计.md#65-hixl) |
 
 ## 系统架构与其他模块
 
