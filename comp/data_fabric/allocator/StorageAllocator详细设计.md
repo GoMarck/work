@@ -1,8 +1,8 @@
 # StorageAllocator 与 SSD 空间管理
 
-Worker 要把一块 KV Cache 写入 SSD 时，只需向 `StorageAllocator` 申请指定字节数，保存返回的 `Extent`，再让 TransferEngine（TE）把数据写到该位置。回读时复用这份记录。**分配器决定数据在受管范围内的落点，TE 选择传输路径，DataSystem 决定副本何时发布和淘汰。**
+Worker 通过 `StorageAllocator` 预留 SSD 空间并保留原始 `Extent`。SDK 发起 `Set` 时，Worker 向 SDK 交付获准写入的区间。Worker 主动落盘时可直接使用自己持有的位置。两种场景都由 TransferEngine（TE）执行写入。**分配器决定数据在受管范围内的落点，TE 选择传输路径，DataSystem 决定副本何时发布和淘汰。**
 
-`StorageAllocator` 管理本文涉及的文件与块设备缓存空间。TE 的 [Storage 资源类别](../transfer_engine/概要设计.md#memory-与-storage)还包括规划中的对象存储。本文不要求 OBS、S3 等服务按文件偏移分配空间。
+[Allocator 概要设计](概要设计.md#43-分配器与-te-如何协作)说明分配器如何与 TE 协作。`StorageAllocator` 管理文件与块设备缓存空间。TE 的 [Storage 资源类别](../transfer_engine/概要设计.md#memory-与-storage)还包括规划中的对象存储。本文不要求 OBS、S3 等服务按文件偏移分配空间。
 
 ## 1. 单节点的分配范围
 
@@ -30,7 +30,7 @@ Worker 使用 `StorageOptions` 配置分配器。初始化时，分配器核验�
 
 ### 1.2 申请与归还
 
-`StorageDesc` 可默认构造为空，成功导出后可通过 `desc.Id()` 读取实例标识。空描述不能用于登记。申请与归还遵循 [BufferAllocator](../buffer/详细设计.md#1-分配与归还) 的接口约定。分配器保留分配身份和实际占用记录。具体实现通过基类提供的受保护方法生成只读描述和分配位置。以下只列出公共接口。`Extent` 描述可访问的位置和长度，偏移与长度均以字节计。
+`StorageDesc` 可默认构造为空，成功导出后可通过 `desc.Id()` 读取实例标识。空描述不能用于登记。申请与归还遵循 [BufferAllocator](BufferAllocator详细设计.md#1-分配与归还) 的接口约定。分配器保留分配身份和实际占用记录。具体实现通过基类提供的受保护方法生成只读描述和分配位置。以下只列出公共接口。`Extent` 描述可访问的位置和长度，偏移与长度均以字节计。
 
 ```cpp
 // Read-only description of an initialized storage instance.
@@ -86,7 +86,7 @@ public:
 
 分配器在成功预留时同时更新有效分配记录和容量统计。并发申请不得交付重叠区间。失败时保持原有占用和出参不变。`freeBytes` 可以分散在不同盘或多个区间中。容量快照供调度参考，一次申请能否满足以 `Allocate` 的结果为准。
 
-归还时校验所属实例、分配身份和有效性，只能归还一次。即使两次分配对应同一个文件的同一偏移，旧记录也不能释放新分配。分配器内部核算对齐填充和实际占用，宿主只能访问有效数据。物理空间何时退还给文件系统由存储实现决定。
+归还前，宿主须撤销旧授权并确认其他访问和引用均已结束。分配器校验所属实例、分配身份和有效性，只接受一次归还。即使两次分配对应同一个文件的同一偏移，旧记录也不能释放新分配。分配器内部核算对齐填充和实际占用，宿主只能访问有效数据。物理空间何时退还给文件系统由存储实现决定。
 
 ### 1.3 Extent 的位置语义
 
@@ -126,7 +126,7 @@ Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得 Worke
 
 ## 3. KV Cache 与 Spill
 
-**从 SDK 发起 Set。** Worker 选择目标存储并保存原始分配。SDK 以 `workerSeg` 和获准的 `extent` 提交 `WRITE`。对 Worker 管理的本地文件，同机且具备文件访问权的 SDK TE 可以直接写入。跨机访问私有文件时，Worker TE 复用中转区并执行文件写入。两者都由 Worker 发布和回收对象，见[两条写入路径](../transfer_engine/概要设计.md#set-写入-ssd)。Worker 主动把已在内存的对象写入自己登记的 SSD 时，则使用 `LOCAL_SEGMENT`。
+**从 SDK 发起 Set。** Worker 选择目标存储并保存原始分配。SDK 以 `workerSeg` 和获准的 `extent` 提交 `WRITE`。对 Worker 管理的本地文件，同机且具备文件访问权的 SDK TE 可以直接写入。跨机访问私有文件且允许代写时，Worker TE 复用中转区并执行文件写入。SDK 具备访问条件时也可通过 NVMe-oF 直写命名空间。三条路径均由 Worker 发布和回收对象，见 [Set 写入 SSD](../transfer_engine/概要设计.md#set-写入-ssd)。Worker 主动把已在内存的对象写入自己登记的 SSD 时，则使用 `LOCAL_SEGMENT`。
 
 | 阶段 | DataSystem 和资源所有者 | 分配器与 TE |
 | --- | --- | --- |

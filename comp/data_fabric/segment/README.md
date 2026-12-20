@@ -4,5 +4,5 @@
 
 - [段的发布、寻址与访问](详细设计.md)说明如何按范围授权、撤销和刷新，以及如何在同一段内按 `StorageID` 解析存储。
 - [混合批量传输](../transfer_engine/详细设计.md#14-批量传输)展示内存与 SSD 如何共用同一个 `SegmentID`。
-- [SDK 写入 SSD](../transfer_engine/概要设计.md#set-写入-ssd)对照同机直写和跨机代写。
-- [存储位置换算](../storage/详细设计.md#2-从分配位置到传输位置)说明持盘方如何将 `Extent` 解析为可访问的位置。
+- [SDK 写入 SSD](../transfer_engine/概要设计.md#set-写入-ssd)对照同机文件直写、NVMe-oF 直写和跨机代写。
+- [存储位置换算](../allocator/StorageAllocator详细设计.md#2-从分配位置到传输位置)说明持盘方如何将 `Extent` 解析为可访问的位置。

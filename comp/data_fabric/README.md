@@ -1,6 +1,6 @@
 # DataFabric 设计
 
-[总体设计](概要设计.md)说明 DataSystem、传输引擎和分配器的职责边界。评审 TransferEngine（TE）时，建议从[概要设计](transfer_engine/概要设计.md)开始。
+[总体设计](概要设计.md)说明 DataSystem、传输引擎和分配器的职责边界。按评审主题阅读 [TransferEngine 概要设计](transfer_engine/概要设计.md)或 [Allocator 概要设计](allocator/概要设计.md)。
 
 ## TransferEngine
 
@@ -16,15 +16,17 @@
 | 集成 SDK 和 Worker | [分配器协作](transfer_engine/概要设计.md#与内存和-ssd-分配器协作) · [内存登记与段访问](transfer_engine/详细设计.md#2-内存登记与段访问) · [Set 和 Get 接入示例](transfer_engine/详细设计.md#35-sdk-与-worker-接入示例) |
 | 适配新通道 | [Transport 契约](transfer_engine/详细设计.md#5-transport-接口契约) · [SSD](transfer_engine/详细设计.md#62-ssd-与块设备) · [UB](transfer_engine/详细设计.md#64-ub-与-urma) · [HIXL](transfer_engine/详细设计.md#65-hixl) |
 
+## Allocator
+
+1. [Allocator 概要设计](allocator/概要设计.md)介绍内存与存储的[职责边界](allocator/概要设计.md#22-设计原则与职责边界)。跟随一次 [Set 写入](allocator/概要设计.md#set-写入内存或存储)，核对[空间归还和异常处理](allocator/概要设计.md#44-归还注销与异常处理)。
+2. [BufferAllocator 详细设计](allocator/BufferAllocator详细设计.md)说明原生分配、池化复用和 [FabricMem 多设备分配](allocator/BufferAllocator详细设计.md#3-fabricmem-多设备分配)。
+3. [StorageAllocator 详细设计](allocator/StorageAllocator详细设计.md)说明单节点多盘、NVMe 命名空间和[从分配位置到传输位置的换算](allocator/StorageAllocator详细设计.md#2-从分配位置到传输位置)。
+
 ## 系统架构与其他模块
 
-`BufferAllocator` 交付内存 `Buffer`，`StorageAllocator` 交付存储区间 `Extent`。宿主向 TE 登记资源并保持分配有效。TE 解析位置、选择路径并报告传输结果。DataSystem 负责跨节点容量调度和数据放置。
-
-- [BufferAllocator 设计](buffer/详细设计.md)说明原生分配、池化分配和归还条件。[FabricMem 多设备示例](buffer/详细设计.md#3-fabricmem-多设备分配)说明如何按设备分块并复用注册。
 - [DataFabric 总体设计](概要设计.md)说明本地分配、传输与 DataSystem 的协作。
 - [Segment 的发布与访问](segment/详细设计.md)说明如何按 `ip:port` 打开同一提供方的段，以及如何区分通过对端访问和直接访问存储的路径。
 - [MemoryEngine](memory_engine/README.md)简述后续跨节点分配与直接访问的边界。
-- [StorageAllocator 与 SSD 空间管理](storage/详细设计.md)说明单节点多盘管理、NVMe 命名空间和[从分配位置到传输位置的换算](storage/详细设计.md#2-从分配位置到传输位置)。
 - [待讨论问题](待讨论问题.md)列出需要进一步评审的议题。
 
 文档描述目标设计。首期交付范围和需要在目标硬件上验证的能力见[验收标准](transfer_engine/详细设计.md#7-验收标准)。
