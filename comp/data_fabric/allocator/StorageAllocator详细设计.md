@@ -6,37 +6,51 @@ Worker 通过 `StorageAllocator` 预留 SSD 空间并保留原始 `Extent`。SDK
 
 ## 1. 单节点的分配范围
 
-| 分配器 | 一个实例管理什么 | 如何定位分配结果 |
+| `StorageAllocator::Type` | 一个实例管理什么 | 如何定位分配结果 |
 | --- | --- | --- |
-| `LocalDiskAllocator` | 本节点一组缓存目录，可分布在多块 SSD 上 | 选中的根目录、具体文件实例和文件内的字节区间 |
-| `NvmeAllocator` | 一个 NVMe 命名空间（Namespace）中获准管理的范围 | 命名空间内的字节区间。通过 NVMe-oF 访问同一命名空间时沿用该位置 |
+| `LOCAL_DISK` | 本节点一组缓存目录，可分布在多块 SSD 上 | 选中的根目录、具体文件实例和文件内的字节区间 |
+| `NVME` | 一个 NVMe 命名空间（Namespace）中获准管理的范围 | 命名空间内的字节区间。通过 NVMe-oF 访问同一命名空间时沿用该位置 |
 
-例如，一台 Worker 将 `/mnt/nvme0` 和 `/mnt/nvme1` 两个目录交给同一个 `LocalDiskAllocator`。业务每次只指定大小。分配器在两块盘之间分担负载，决定创建单对象文件还是从已有的容器文件中划出空间。文件数目、对象布局和选盘策略都不改变调用方式。
+例如，一台 Worker 将 `/mnt/nvme0` 和 `/mnt/nvme1` 两个目录交给同一个 `LOCAL_DISK` 实例。业务每次只指定大小。分配器在两块盘之间分担负载，决定创建单对象文件还是从已有的容器文件中划出空间。文件数目、对象布局和选盘策略都不改变调用方式。
 
-`NvmeAllocator` 在受管范围内选择可用区间。一个命名空间可以经多条路径访问，连接和队列由传输后端管理。**同一物理范围只能有一份有效的分配状态。** 多条路径、重复打开或在多个 TE 中登记均不能增加可用容量。不同实例独立管理的范围须互不重叠。
+`NVME` 实现在受管范围内选择可用区间。一个命名空间可以经多条路径访问，连接和队列由传输后端管理。**同一物理范围只能有一份有效的分配状态。** 多条路径、重复打开或在多个 TE 中登记均不能增加可用容量。不同实例独立管理的范围须互不重叠。
 
 ### 1.1 创建实例与登记
 
-Worker 使用 `StorageOptions` 配置分配器。初始化时，分配器核验管理范围并取得系统生成的 `StorageID`。Worker 调用 `storage.Describe(desc)` 导出已初始化实例的只读描述，再交给 `workerTe.RegisterStorage(desc)`。两步均成功后，TE 可在自己的段中按 `desc.Id()` 解析该实例的存储位置。
+Worker 调用 `StorageAllocator::Create(type, capacity, extraArgs, out)`。工厂按 `type` 选择实现，具体实现解析 JSON 字符串，核验管理范围并取得系统生成的 `StorageID`。`capacity` 支持以下两种容量模式。
+
+| 容量参数 | 一组本地目录 | 一个 NVMe 命名空间 |
+| --- | --- | --- |
+| 正数 | 全部目录合计的字节上限。例如两块盘共用 1 TiB 预算 | 在受管窗口内最多管理指定字节数 |
+| `StorageAllocator::ALL_CAPACITY` | 使用这组目录的全部可管理容量。多个目录共享同一份可用空间时只计一次 | 使用获准管理的完整窗口。仅在整盘均获授权时才覆盖整个命名空间 |
+
+调用方使用具名常量 `StorageAllocator::ALL_CAPACITY`，示例声明以 `0` 表示该模式。此模式只取消额外的实例容量上限，仍受受管边界、文件系统配额、预留和对齐限制。它既不扩大授权，也不预占所有空闲字节。具体申请仍以当时能否取得足够的连续空间为准。
+
+- **本地多盘。** 例如将 Worker 字符串配置 `{"directories":["/mnt/nvme0","/mnt/nvme1"]}` 直接作为 `extraArgs` 传入。`LOCAL_DISK` 实现解析目录集合并核验可管理范围。每次分配后交付的文件位置使用 `LOCAL_FILE` 访问语义。
+- **命名空间。** `NVME` 实现从专用配置取得命名空间定位信息及管理范围，核验设备身份、容量和逻辑块大小。可通过 NVMe-oF 访问同一范围。增加可达路径不会再创建一份分配记录。
+
+`extraArgs` 顶层须为 JSON 对象，键名由各实现定义。配置非法返回 `K_INVALID`，初始化失败时回滚并保持输出为空。字符串只在创建时解析。
+
+**登记存储实例。** `Create` 成功时，实例身份、管理范围和访问条件已经就绪。`Describe()` 直接按值返回只读的 `StorageDesc`。Worker 调用 `workerTe.RegisterStorage(storage.Describe())`，检查登记返回的 `Status`。若还需要保存标识，可先用 `auto desc = storage.Describe()` 取得描述，再读取 `desc.Id()`。
 
 | `StorageDesc` 中的内容 | 本地文件 | NVMe 命名空间 |
 | --- | --- | --- |
 | 实例身份与访问范围 | 整组缓存目录共用的 `StorageID`、存储类型和访问限制 | `StorageID`、存储类型、授权窗口和访问限制 |
 | 定位依据 | 已核验的根目录标识及映射。具体文件在分配时确定 | 子系统 NQN、NSID、稳定身份、逻辑块大小和可达路径 |
 
-- **导出。** `Describe` 读取已有实例信息，不新建文件或设备连接。重复导出和后续 `Allocate` 使用相同的 `StorageID`。同一份创建配置用于另一个独立实例时，须重新核验分配权并生成新标识。
+- **导出。** `Describe()` 读取已有实例信息，不新建文件或设备连接。重复导出和后续 `Allocate` 使用相同的 `StorageID`。同一份创建配置用于另一个独立实例时，须重新核验分配权并生成新标识。
 - **登记。** TE 持有描述的不可变副本，调用结束后无需保留调用方的 `desc` 或引用分配器。空闲表、分配策略和回收凭据由分配器保管。TE 结合已装配的后端判断访问能力，后端在选中后准备原生句柄。
 - **寿命。** 空间申请和归还独立于登记。TE 重建后可重新登记仍有效的实例。`UnregisterStorage(desc.Id())` 解除登记，原分配仍由宿主持有。外部系统管理的只读文件可由可信宿主提供同样的 `StorageDesc`，无需创建缓存分配器。详见[段与文件成员](../transfer_engine/详细设计.md#22-段与文件成员)。
 
 ### 1.2 申请与归还
 
-`StorageDesc` 可默认构造为空，成功导出后可通过 `desc.Id()` 读取实例标识。空描述不能用于登记。申请与归还遵循 [BufferAllocator](BufferAllocator详细设计.md#1-分配与归还) 的接口约定。分配器保留分配身份和实际占用记录。具体实现通过基类提供的受保护方法生成只读描述和分配位置。以下只列出公共接口。`Extent` 描述可访问的位置和长度，偏移与长度均以字节计。
+`Describe()` 无需传入输出对象。对成功创建的实例，返回的描述始终有效。空描述不能用于登记。申请与归还遵循 [BufferAllocator](BufferAllocator详细设计.md#1-分配与归还) 的接口约定。分配器保留分配身份和实际占用记录。具体实现通过基类提供的受保护方法生成只读描述和分配位置。以下只列出公共接口。`Extent` 描述可访问的位置和长度，偏移与长度均以字节计。
 
 ```cpp
 // Read-only description of an initialized storage instance.
 class StorageDesc {
 public:
-    StorageDesc() = default;  // Empty until populated by a trusted provider.
+    StorageDesc() = default;  // An empty descriptor cannot be registered.
 
     /// @return The immutable ID of a successfully described instance.
     const StorageID &Id() const;
@@ -56,14 +70,25 @@ struct SpaceInfo {
 
 class StorageAllocator {
 public:
+    enum class Type { LOCAL_DISK, NVME };
+    static constexpr uint64_t ALL_CAPACITY = 0;
+
     virtual ~StorageAllocator() = default;
 
-    /// @brief Export this initialized instance's storage access descriptor.
-    /// @param[out] out Immutable snapshot on success. Unchanged on failure.
-    /// @return K_OK on success or K_NOT_READY if the instance is not initialized.
-    virtual Status Describe(StorageDesc &out) const = 0;
+    /// @brief Create an allocator for one managed storage scope.
+    /// @param[in] type Implementation used to manage the scope.
+    /// @param[in] capacity Aggregate byte limit or ALL_CAPACITY for the entire scope.
+    /// @param[in] extraArgs JSON object string parsed by the selected implementation.
+    /// @param[out] out Empty owner receiving the initialized allocator on success.
+    /// @return K_OK on success, K_INVALID for invalid configuration, or a setup error.
+    static Status Create(Type type, uint64_t capacity, const std::string &extraArgs,
+                         std::unique_ptr<StorageAllocator> &out);
 
-    /// @brief Reserve a range without requiring a transfer engine.
+    /// @brief Describe the initialized storage scope without reserving space.
+    /// @return A read-only descriptor with the existing storage ID and access conditions.
+    virtual StorageDesc Describe() const = 0;
+
+    /// @brief Reserve a single contiguous range in the managed scope.
     /// @param[in] size Positive number of usable bytes requested.
     /// @param[out] extent Empty handle receiving the allocation on success.
     /// @return K_OK on success, K_INVALID for zero size or K_NO_SPACE if unavailable.
@@ -82,9 +107,9 @@ public:
 };
 ```
 
-`LocalDiskAllocator` 返回成功时，文件须已创建或已选定，执行方可凭登记信息和受控的文件定位信息核验并打开对应实例。`NvmeAllocator` 分配前已从管理面或可信配置取得容量、块大小和受管窗口。首次连接设备时由后端复核。
+`LOCAL_DISK` 实例分配成功时，文件须已创建或已选定，执行方可凭登记信息和受控的文件定位信息核验并打开对应实例。`NVME` 实例分配前已从管理面或可信配置取得容量、块大小和受管窗口。首次连接设备时由后端复核。
 
-分配器在成功预留时同时更新有效分配记录和容量统计。并发申请不得交付重叠区间。失败时保持原有占用和出参不变。`freeBytes` 可以分散在不同盘或多个区间中。容量快照供调度参考，一次申请能否满足以 `Allocate` 的结果为准。
+`Describe()` 返回登记所需的实例信息。`GetSpaceInfo(info)` 查询随申请和归还而变化的容量快照，内存分配器无需提供相同的统计字段。分配器在成功预留时同时更新有效分配记录和容量统计。并发申请不得交付重叠区间。失败时保持原有占用和出参不变。`freeBytes` 可以分散在不同盘或多个区间中。容量快照供调度参考，一次申请能否满足以 `Allocate` 的结果为准。
 
 归还前，宿主须撤销旧授权并确认其他访问和引用均已结束。分配器校验所属实例、分配身份和有效性，只接受一次归还。即使两次分配对应同一个文件的同一偏移，旧记录也不能释放新分配。分配器内部核算对齐填充和实际占用，宿主只能访问有效数据。物理空间何时退还给文件系统由存储实现决定。
 
@@ -109,7 +134,7 @@ Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得 Worke
 
 ![StorageAllocator 在两块盘之间选择位置，TE 按相同 StorageID 解析文件与传输成员](../figures/te-file-access.png)
 
-图中，Worker 持有实例 S 分配的 64 MiB 空间。数据在第二块盘的文件内从 12 MiB 开始。宿主确认分配有效并保持占用，TE 根据 S 的登记信息和文件定位信息解析写入位置。
+图中，Worker 保留实例 S 分配的 64 MiB 原始记录，写入方只取得获准访问的区间。数据在第二块盘的文件内从 12 MiB 开始。宿主确认分配有效并保持占用，TE 根据 S 的登记信息和文件定位信息解析写入位置。
 
 **位置换算示例。** 文件登记窗口起点为 4 MiB，授权区间从文件内 12 MiB 处开始。读取区间开头时，调用方传 `targetOffset = 0`。TE 换算出的成员内偏移为 8 MiB。
 
@@ -126,7 +151,7 @@ Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得 Worke
 
 ## 3. KV Cache 与 Spill
 
-**从 SDK 发起 Set。** Worker 选择目标存储并保存原始分配。SDK 以 `workerSeg` 和获准的 `extent` 提交 `WRITE`。对 Worker 管理的本地文件，同机且具备文件访问权的 SDK TE 可以直接写入。跨机访问私有文件且允许代写时，Worker TE 复用中转区并执行文件写入。SDK 具备访问条件时也可通过 NVMe-oF 直写命名空间。三条路径均由 Worker 发布和回收对象，见 [Set 写入 SSD](../transfer_engine/概要设计.md#set-写入-ssd)。Worker 主动把已在内存的对象写入自己登记的 SSD 时，则使用 `LOCAL_SEGMENT`。
+**从 SDK 发起 Set。** Worker 选择目标存储并保存原始分配。SDK 以 `workerSeg` 和获准的 `extent` 提交 `WRITE`。对 Worker 管理的本地文件，同机且具备文件访问权的 SDK TE 可以直接写入。跨机访问私有文件且允许代写时，Worker TE 负责申请、持有和回收中转缓冲，待网络和文件 I/O 均结束后才可复用。SDK 具备访问条件时也可通过 NVMe-oF 直写命名空间。三条路径均由 Worker 发布和回收对象，见 [Set 写入 SSD](../transfer_engine/概要设计.md#set-写入-ssd)。Worker 主动把已在内存的对象写入自己登记的 SSD 时，则使用 `LOCAL_SEGMENT`。
 
 | 阶段 | DataSystem 和资源所有者 | 分配器与 TE |
 | --- | --- | --- |
@@ -160,14 +185,14 @@ KV Cache 可按组回读，保留 SSD 副本供后续命中。普通对象 Spill
 
 ## 5. 访问结束与验收
 
-`Wait` 超时、取消受理或连接断开都不能证明访问已经结束。单项终态只解除该项的占用。宿主还要确认其他请求、视图和业务引用已经退出。释放底层资源前须排空实际 I/O，解除引用它的成员登记。无法证明访问结束时隔离受影响的范围。
+`Wait` 超时、取消受理或连接断开都不能证明访问已经结束。`tasks[i].state` 仍为 `PENDING` 时须保留该项相关的缓冲和存储区间。单项终态只解除该项的占用。宿主还要确认其他请求、视图和业务引用已经退出。释放底层资源前须排空实际 I/O，解除引用它的成员登记。无法证明访问结束时隔离受影响的范围。
 
 | 验收范围 | 预期行为 |
 | --- | --- |
-| 分配独立性 | 无 TE 时仍可申请、查询和归还。不同入口不得重复承诺容量。并发预留互斥，失败不扣费，重复归还被拒绝 |
+| 容量与分配 | 分别验证正数上限和 `ALL_CAPACITY`。同一文件系统的多个目录不得重复计算可用空间。并发预留互斥，失败不扣减容量，重复归还被拒绝 |
 | 多盘与动态文件 | 两个目录下相同文件名、相同偏移的对象能分别读回。覆盖单对象文件与容器文件。文件被同名替换或区间复用后旧引用失效 |
 | NVMe 与 NVMe-oF | 同一命名空间切换路径不改变分配。校验非零受管起点、块大小、对齐、越界与授权 |
-| 登记与退出 | 未登记、错误实例、错配的资源种类和过期授权均被拒绝。TE 重建后重新登记可读取原分配。注销不释放空间 |
+| 登记与退出 | 两次 `Describe()` 返回同一实例标识，空闲容量不变。临时描述销毁后登记仍有效。未登记、错误实例、错配的资源种类和过期授权均被拒绝。TE 重建后重新登记可读取原分配。注销不释放空间 |
 | 传输与回收 | 本机和跨 Worker 回读均验证字节内容、可见性、禁止中转与部分失败。异步超时保留在途范围。写入和持久化分别验收 |
 
 具体 I/O 适配见 [SSD 与块设备](../transfer_engine/详细设计.md#62-ssd-与块设备)，仅 SSD 驻留时的跨 Worker 回读见[总体设计第 3.4 节](../概要设计.md#34-选中远端-ssd-后的回读)。

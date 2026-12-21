@@ -18,9 +18,9 @@
 
 ## Allocator
 
-1. [Allocator 概要设计](allocator/概要设计.md)介绍内存与存储的[职责边界](allocator/概要设计.md#22-设计原则与职责边界)。跟随一次 [Set 写入](allocator/概要设计.md#set-写入内存或存储)，核对[空间归还和异常处理](allocator/概要设计.md#44-归还注销与异常处理)。
-2. [BufferAllocator 详细设计](allocator/BufferAllocator详细设计.md)说明原生分配、池化复用和 [FabricMem 多设备分配](allocator/BufferAllocator详细设计.md#3-fabricmem-多设备分配)。
-3. [StorageAllocator 详细设计](allocator/StorageAllocator详细设计.md)说明单节点多盘、NVMe 命名空间和[从分配位置到传输位置的换算](allocator/StorageAllocator详细设计.md#2-从分配位置到传输位置)。
+1. [Allocator 概要设计](allocator/概要设计.md)介绍内存与存储的[职责边界](allocator/概要设计.md#22-设计原则与职责边界)。从[创建参数和 Worker 调用示例](allocator/概要设计.md#51-接入变化)开始，跟随一次 [Set 写入](allocator/概要设计.md#set-写入内存或存储)，核对[空间归还和异常处理](allocator/概要设计.md#44-归还注销与异常处理)。
+2. [BufferAllocator 详细设计](allocator/BufferAllocator详细设计.md)说明[原生资源获取与空间管理](allocator/BufferAllocator详细设计.md#2-原生资源获取与空间管理)和 [FabricMem 多设备分配](allocator/BufferAllocator详细设计.md#3-fabricmem-多设备分配)。
+3. [StorageAllocator 详细设计](allocator/StorageAllocator详细设计.md)说明[多盘和命名空间的容量约定](allocator/StorageAllocator详细设计.md#11-创建实例与登记)和[从分配位置到传输位置的换算](allocator/StorageAllocator详细设计.md#2-从分配位置到传输位置)。
 
 ## 系统架构与其他模块
 
