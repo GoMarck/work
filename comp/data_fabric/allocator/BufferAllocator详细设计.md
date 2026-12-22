@@ -56,8 +56,8 @@ public:
     /**
      * @brief Return a buffer to the allocator that issued it.
      * @param[in,out] buffer Live allocation. Invalidated only on success.
-     * @return K_OK on success, K_INVALID for a foreign or invalid handle,
-     *         or K_NOT_READY if the allocator still has outstanding uses.
+     * @pre The caller has ended all uses of this allocation.
+     * @return K_OK on success or K_INVALID for a foreign or invalid handle.
      */
     virtual Status Free(Buffer &buffer) = 0;
 };
@@ -113,22 +113,24 @@ sequenceDiagram
     loop 描述中的每个大块
         T->>T: 核验属性并向可用后端登记
     end
-    T-->>W: 返回登记状态
+    T->>T: 核验所有大块是否满足后端要求
+    T-->>W: 返回整批登记成功
     loop 每个对象的生命周期
         W->>A: Allocate 申请对象空间
         A-->>W: 返回块内的 Buffer
+        W->>W: 持有对象并确认可访问范围
         W->>T: TransferSync 使用对象地址和长度
         T-->>W: 传输结束
-        W->>A: 撤销旧授权并确认所有访问结束后 Free
+        W->>W: 撤销旧授权并确认所有访问和引用结束
+        W->>A: Free 归还对象空间
     end
     Note over W,A: 停止新分配，等待所有对象归还
-    loop 每个独立大块
-        W->>T: 撤销发布并按原基址注销
-        T-->>W: 确认该块的登记已解除
-    end
+    W->>T: 撤销发布并用原 MemoryDesc 调用 UnregisterMemory
+    T->>T: 停止整批新访问并逐块排空和注销
+    T-->>W: 确认整批注销成功
 ```
 
-**登记。** 宿主调用一次 `te.RegisterMemory(allocator.Describe())`。TE 逐块读取分配时记录的属性，必要时通过 `Platform` 补充探测内存类型、设备归属或 NUMA 分布。每个后端再核验自身的访问条件。登记成功表示每个大块都至少有一个就绪的后端。要求使用 HIXL 的服务还需在发布前核实其就绪状态。
+**登记。** 宿主调用一次 `te.RegisterMemory(allocator.Describe())`。TE 逐块读取分配时记录的属性，必要时通过 `Platform` 补充探测内存类型、设备归属或 NUMA 分布。每个后端再核验自身的访问条件。TE 默认要求每个大块至少有一个就绪的后端。若配置要求 FabricMemory 必须支持 HIXL，TE 须确认每个相关大块在 HIXL 上就绪才返回成功。宿主只检查整批登记结果。
 
 - SHM 后端须能确认完整范围属于可共享的映射，跨进程使用还需对端有权取得并访问该映射。仅凭同机和 DRAM 类型无法确认。
 - HIXL 仅在原分配设备注册时，须有可核验的分配设备信息。当前线程所在设备和 NUMA 编号均不能代替该信息。无法核验时排除该路径。
@@ -141,10 +143,10 @@ sequenceDiagram
 
 ## 4. 登记与回收
 
-应用可用 `te.RegisterMemory(addr, size)` 直接登记框架已有的 DDR 或 HBM。登记不转移内存所有权，向其他进程开放内存还需[发布获准范围](../segment/详细设计.md)。[TE 登记流程](../transfer_engine/详细设计.md#21-登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#65-hixl)分别定义通用登记和后端注册条件。
+对于框架已有的 DDR 或 HBM，应用用 `std::vector<std::pair<void *, size_t>>` 收集各范围的首地址和字节数，调用 `te.RegisterMemory(ranges)`。注销时传入同一批范围。登记不转移内存所有权，向其他进程开放内存还需[发布获准范围](../segment/详细设计.md)。[TE 登记流程](../transfer_engine/详细设计.md#21-登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#65-hixl)分别定义通用登记和后端注册条件。
 
-- **复用对象空间。** `TransferAsync` 受理后，`Wait` 即使已超时，`tasks[i].state` 仍可能为 `PENDING`。宿主必须保持相关内存有效。单项终态只解除该项占用。`Request.source` 可指向已登记范围内部。宿主固定对象版本，校验整个读写范围，撤销旧授权且确认所有旧访问结束后才能归还对象。下一次分配使用新的对象身份。硬件凭据不能限制到授权范围时，跨隔离域访问应走受信代理或拒绝。
-- **注销大块。** 池停止接收申请且所有对象均已归还后，宿主撤销相关发布，按原始基址调用 `te.UnregisterMemory(addr)`。返回 `K_NOT_READY` 时保留内存和登记记录，等在途访问排空后重试。一个 TE 实例注销成功不影响其他实例。
+- **复用对象空间。** `TransferAsync` 受理后，`Wait` 超时不会取消传输，`tasks[i].state` 仍可能为 `PENDING`。宿主必须保持相关内存有效。单项终态只解除该项占用。`Request.source` 可指向已登记范围内部。宿主固定对象版本，校验整个读写范围，撤销旧授权且确认所有旧访问结束后才能归还对象。下一次分配使用新的对象身份。硬件凭据不能限制到授权范围时，跨隔离域访问应走受信代理或拒绝。
+- **注销大块。** 池停止接收申请且所有对象均已归还后，宿主撤销相关发布，用原快照调用 `te.UnregisterMemory(desc)`。大块布局和分配属性不变时可直接调用 `te.UnregisterMemory(allocator.Describe())`。返回 `K_NOT_READY` 时保持整批内存有效，待访问排空后用原输入重试。一个 TE 实例注销成功不影响其他实例。
 - **释放大块。** 宿主确认各实例均已注销、视图已归还、其他设备访问均已结束后，由原所有者逐块释放。地址再次使用时重新登记，旧的授权和注销重试不得作用于新分配。
 
 [MemoryEngine](../memory_engine/README.md) 后续可协调跨节点内存访问，实际分配和回收仍由资源所在节点执行。
@@ -155,5 +157,5 @@ sequenceDiagram
 - 在 16 个设备上申请 256 GiB，检查 `Describe()` 返回的单份描述覆盖 16 块内存，每块 16 GiB、设备归属正确、地址范围互不重叠。对不等分或不满足对齐的容量，确认未发生原生分配。
 - 在设备 3 分配，由绑定设备 7 的线程登记，确认只在设备 3 对应的引擎上注册。反复申请和归还 4 MiB 对象，原生注册次数始终为 16。
 - 交错访问不同块的对象，核对每个对象使用的引擎、范围、数据内容和完成状态。拒绝跨块请求，内部地址不能用于注销。
-- 注入部分分配失败、登记失败、注销忙和迟到完成。不得提前释放或重复归还。同一块由两个实例登记时，两份登记均结束后才能释放。
+- 注入部分分配失败、必需后端登记失败、批内单块注销忙和迟到完成。验证登记失败整批回滚、注销忙时保留整批并可重试。不得提前释放或重复归还。同一块由两个实例登记时，两份登记均结束后才能释放。
 - 固定总容量、请求大小和并发度，对比单设备与多设备的吞吐、P99 时延、各引擎负载分布、初始化时间和稳态注册次数，核实多设备带来的实际收益。

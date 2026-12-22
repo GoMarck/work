@@ -1182,8 +1182,8 @@
       "updated": 1797800000000,
       "link": null,
       "locked": false,
-      "text": "逐块登记，池内按对象分配\n传输复用已有注册",
-      "originalText": "逐块登记，池内按对象分配\n传输复用已有注册",
+      "text": "批量登记，池内按对象分配\n传输复用已有注册",
+      "originalText": "批量登记，池内按对象分配\n传输复用已有注册",
       "fontSize": 24,
       "fontFamily": 2,
       "textAlign": "center",
@@ -1191,7 +1191,7 @@
       "containerId": null,
       "autoResize": true,
       "lineHeight": 1.25,
-      "rawText": "逐块登记，池内按对象分配\n传输复用已有注册"
+      "rawText": "批量登记，池内按对象分配\n传输复用已有注册"
     },
     {
       "id": "after-unregister",
@@ -1296,8 +1296,8 @@
       "updated": 1797800000000,
       "link": null,
       "locked": false,
-      "text": "访问结束后逐块注销\n归还原分配器",
-      "originalText": "访问结束后逐块注销\n归还原分配器",
+      "text": "访问结束后按批注销\n释放底层内存",
+      "originalText": "访问结束后按批注销\n释放底层内存",
       "fontSize": 24,
       "fontFamily": 2,
       "textAlign": "center",
@@ -1305,7 +1305,7 @@
       "containerId": null,
       "autoResize": true,
       "lineHeight": 1.25,
-      "rawText": "访问结束后逐块注销\n归还原分配器"
+      "rawText": "访问结束后按批注销\n释放底层内存"
     }
   ],
   "appState": {

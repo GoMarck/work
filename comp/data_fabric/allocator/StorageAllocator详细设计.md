@@ -96,8 +96,8 @@ public:
 
     /// @brief Return a complete allocation after all uses have ended.
     /// @param[in,out] extent Original allocation handle, invalidated only on success.
-    /// @return K_OK on success, K_INVALID for a stale or foreign allocation,
-    ///         or K_NOT_READY if the allocator detects outstanding uses.
+    /// @pre The caller has ended all uses of this allocation.
+    /// @return K_OK on success or K_INVALID for a stale or foreign allocation.
     virtual Status Free(Extent &extent) = 0;
 
     /// @brief Inspect available space without reserving it.
@@ -126,9 +126,9 @@ public:
 
 两块盘都可能存在 `bucket_42.data`，两个文件又都可能在 12 MiB 处存放数据。`StorageID` 和偏移不足以区分这两份数据。分配器交付的位置必须能让 TE 在已登记的根目录中找到正确的文件，不能依靠业务猜测文件名或维护编号。单对象文件没有头部时，`offset` 可以为零。
 
-**分配与访问的寿命。** 宿主持有原始分配，只有原分配方凭有效分配身份才能归还。宿主向其他调用者交付获准子区间时，起点和长度以授权为限。跨进程描述不携带释放凭据、原生句柄或调用方的 `SegmentID`。区间复用后，即使文件和偏移不变，也要拒绝旧授权。
+**分配与访问的寿命。** Worker 在交付区间前持有对象版本及其原始分配。SDK 在打开段时获得的访问权限不包含归还权。撤销权限也不结束已经发出的 I/O。只有宿主确认所有使用都结束后，才能凭有效分配身份调用 `Free`。分配器不查询 SDK 或 TE 的运行状态。宿主向其他调用者交付获准子区间时，起点和长度以授权为限。跨进程描述不携带释放凭据、原生句柄或调用方的 `SegmentID`。区间复用后，即使文件和偏移不变，也要拒绝旧授权。
 
-Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得 Worker 获准提供的存储描述，在 `Create` 时取得该次分配的授权位置。SDK 不创建同一空间的分配器，也无需重复登记存储。独立应用可将可信宿主提供的 `StorageDesc` 登记到自己的段。
+Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得存储描述并确定可见范围及读写权限，在 `Create` 时取得本次分配的位置和长度。新建文件位于已开放的目录内时可复用原句柄。`Extent` 不能扩大段内已有权限。SDK 不创建同一空间的分配器，也无需重复登记存储。独立应用可将可信宿主提供的 `StorageDesc` 登记到自己的段。
 
 ## 2. 从分配位置到传输位置
 
@@ -147,7 +147,7 @@ Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得 Worke
 
 **部分读取。** 假设要从上述分配内偏移 `delta = 64 KiB` 处读取 8 KiB。TE 先检查子区间和登记窗口，再将有效数据起点与 `delta` 相加，减去成员起点。成员内偏移为 `8 MiB + 64 KiB`，后端实际读到文件内 `12 MiB + 64 KiB` 处。若同样的坐标描述的是块大小为 4 KiB 的 NVMe 命名空间，块后端提交起始 LBA 3088、块数 2。两种访问共用[请求准备与范围校验](../transfer_engine/详细设计.md#22-段与文件成员)。
 
-**重新登记。** 提供方 TE 重建后重新登记仍有效的存储实例。SDK 须重新打开段并取得授权，核验新描述后才能继续访问。即便上次是 SDK 直写，原句柄也不能继续使用。原分配的有效期由分配器管理。
+**重新登记。** 提供方 TE 重建后重新登记仍有效的存储实例。SDK 须重新打开段并取得授权，核验新描述后才能继续访问。即便上次是 SDK 直写，原句柄也不能继续使用。Worker 负责保持原分配有效并决定何时归还。`StorageAllocator` 在 `Free` 时核验原分配记录并回收空间。
 
 ## 3. KV Cache 与 Spill
 
@@ -185,7 +185,7 @@ KV Cache 可按组回读，保留 SSD 副本供后续命中。普通对象 Spill
 
 ## 5. 访问结束与验收
 
-`Wait` 超时、取消受理或连接断开都不能证明访问已经结束。`tasks[i].state` 仍为 `PENDING` 时须保留该项相关的缓冲和存储区间。单项终态只解除该项的占用。宿主还要确认其他请求、视图和业务引用已经退出。释放底层资源前须排空实际 I/O，解除引用它的成员登记。无法证明访问结束时隔离受影响的范围。
+`Wait` 超时不取消传输。等待超时、取消受理或连接断开都不能证明访问已经结束。`tasks[i].state` 仍为 `PENDING` 时须保留该项相关的缓冲和存储区间。单项终态只解除该项的占用。宿主还要确认其他请求、视图和业务引用已经退出。释放底层资源前须排空实际 I/O，解除引用它的成员登记。若 SDK 在直写中失联，Worker 继续持有原分配并隔离受影响的范围，直至确认旧写入不会再发生。
 
 | 验收范围 | 预期行为 |
 | --- | --- |
