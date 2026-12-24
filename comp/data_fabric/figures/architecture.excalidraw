@@ -892,9 +892,9 @@
     {
       "id": "73a5986baa6a439c-label",
       "type": "text",
-      "x": 713.415771484375,
+      "x": 702.5390625,
       "y": 667.625,
-      "width": 414.16845703125,
+      "width": 435.921875,
       "height": 28.75,
       "angle": 0,
       "strokeColor": "#193455",
@@ -917,8 +917,8 @@
       "updated": 1797800000000,
       "link": null,
       "locked": false,
-      "text": "StorageAllocator    ·    SSD    →    Extent",
-      "originalText": "StorageAllocator    ·    SSD    →    Extent",
+      "text": "StorageAllocator    ·    SSD    →    Location",
+      "originalText": "StorageAllocator    ·    SSD    →    Location",
       "fontSize": 23,
       "fontFamily": 2,
       "textAlign": "center",
@@ -926,7 +926,7 @@
       "containerId": null,
       "autoResize": true,
       "lineHeight": 1.25,
-      "rawText": "StorageAllocator    ·    SSD    →    Extent"
+      "rawText": "StorageAllocator    ·    SSD    →    Location"
     },
     {
       "id": "sample-split",
