@@ -821,9 +821,9 @@
     {
       "id": "aabc09fb667f43c1-label",
       "type": "text",
-      "x": 86.927734375,
+      "x": 88.640380859375,
       "y": 667.625,
-      "width": 463.14453125,
+      "width": 459.71923828125,
       "height": 28.75,
       "angle": 0,
       "strokeColor": "#193455",
@@ -846,8 +846,8 @@
       "updated": 1797800000000,
       "link": null,
       "locked": false,
-      "text": "BufferAllocator    ·    DDR / HBM    →    Buffer",
-      "originalText": "BufferAllocator    ·    DDR / HBM    →    Buffer",
+      "text": "BufferAllocator    ·    DDR / HBM    →    void *",
+      "originalText": "BufferAllocator    ·    DDR / HBM    →    void *",
       "fontSize": 23,
       "fontFamily": 2,
       "textAlign": "center",
@@ -855,7 +855,7 @@
       "containerId": null,
       "autoResize": true,
       "lineHeight": 1.25,
-      "rawText": "BufferAllocator    ·    DDR / HBM    →    Buffer"
+      "rawText": "BufferAllocator    ·    DDR / HBM    →    void *"
     },
     {
       "id": "73a5986baa6a439c",

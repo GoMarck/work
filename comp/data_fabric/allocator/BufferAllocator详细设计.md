@@ -1,8 +1,8 @@
 # BufferAllocator 本地内存分配设计
 
-`BufferAllocator` 为 Worker、推理框架等宿主管理本地缓存空间，配合 TransferEngine（TE）和规划中的 MemoryEngine 使用。**一次 `Allocate` 交付一个可独立归还的 `Buffer`，对应当前地址域中的一段连续虚拟地址。**
+`BufferAllocator` 为 Worker、推理框架等宿主管理本地缓存空间，配合 TransferEngine（TE）和规划中的 MemoryEngine 使用。**`Allocate(size)` 返回一段连续内存的首地址。宿主保存该地址和请求长度，用原地址调用 `Free(addr)`。**
 
-宿主通过 `te.RegisterMemory(allocator.Describe())` 一次登记实例中已就绪的所有大块。对象分配后，宿主持有原始 `Buffer`，TE 按对象地址和长度复用整块登记。两类分配器的分工见 [Allocator 概要设计](概要设计.md#22-设计原则与职责边界)，位置交付与请求字段见 [TE 资源寻址](../transfer_engine/概要设计.md#一项请求如何定位两端)。
+宿主通过 `te.RegisterMemory(allocator.Describe())` 一次登记实例中已就绪的所有大块。对象分配后，TE 按对象地址和长度复用整块登记。两类分配器的分工见 [Allocator 概要设计](概要设计.md#22-设计原则与职责边界)，位置交付与请求字段见 [TE 资源寻址](../transfer_engine/概要设计.md#一项请求如何定位两端)。
 
 ## 1. 分配与归还
 
@@ -18,11 +18,66 @@
 
 `capacity` 为实例可管理的总字节数，必须大于零。`type` 和 `capacity` 由工厂参数提供，所选实现只在创建时解析 `extraArgs`。JSON 顶层须为对象，缺少必填字段、字段类型错误或配置不合法时返回 `K_INVALID`。创建失败时清理本次取得的资源，保持空出参。
 
-**登记所需的描述。** `Create` 成功后，`Describe()` 直接按值返回一个只读的 `MemoryDesc`。其中每个原生大块各有自己的基址、长度和分配时已知的属性，例如共享映射信息或 FabricMemory 的分配设备。描述不包含对象索引、空闲表和归还凭据。读取描述不会触发资源申请、平台探测或后端注册。
+### 1.1 MemoryDesc 与大块初始化
+
+`MemoryDesc` 是分配器与 TE 共用的公开值类型。`Describe()` 按值返回所有就绪大块的快照。宿主可直接调用 `te.RegisterMemory(memory.Describe())`，也可在登记前遍历 `blocks` 做初始化。读取描述不触发原生内存分配、设备探测或后端注册。
+
+以下 C++17 类型定义放在双方共用的头文件中，位于 `datasystem::transfer` 命名空间。
 
 ```cpp
-class MemoryDesc;  // Read-only description of the allocator's initialized memory blocks.
+struct MemoryDesc {
+    enum class Kind { DRAM, HBM };
 
+    struct SharedMapping {
+        int fd;           // Borrowed descriptor in the allocating process.
+        uint64_t offset;  // Byte offset of addr in the shared object.
+    };
+
+    struct Block {
+        void *addr;       // Base address of the native block.
+        size_t size;      // Contiguous byte count starting at addr.
+        Kind kind;        // Physical memory type.
+        std::optional<int32_t> deviceId = std::nullopt;  // Allocation device, if applicable.
+        std::optional<SharedMapping> shm = std::nullopt; // Shared mapping, if available.
+    };
+
+    std::vector<Block> blocks;  // All initialized native blocks of this allocator.
+};
+```
+
+每个大块必须有非空的 `addr`、正数 `size` 和明确的 `kind`。首版按以下规则填写已知属性。
+
+| 内存来源 | `kind` | `deviceId` | `shm` |
+| --- | --- | --- | --- |
+| 基于文件描述符的共享内存 | `DRAM` | 留空 | 本进程借用的文件描述符和块首地址对应的映射偏移 |
+| Ascend FabricMemory | `DRAM` | 原始分配设备 | 仅在另有可核验的共享映射时填写 |
+| 设备内存 | `HBM` | 所属设备 | 留空 |
+
+`deviceId` 由分配方按分配时的运行时上下文填写。TE 核实设备归属、NUMA 分布和可用后端。`shm.fd` 由分配方保持有效直至相关登记解除，快照副本不拥有该 FD。TE 先核验完整映射及对端权限，跨进程共享时通过授权通道传递映射能力，不能把 FD 数值直接交给对端使用。
+
+快照只复制元数据。修改副本不会改变分配器状态，TE 登记时按输入重新核验。宿主保留原快照用于成批注销，登记期间必须保持大块有效。描述中不含对象索引、池内分配状态、设备注册句柄和协议可用性。
+
+下面的示例在 Worker 初始化时按块建立映射索引或准备设备环境。它使用已创建的 `BufferAllocator` 实例，`InitAndRegister` 是宿主侧辅助函数。回调只在初始化阶段运行，返回 `Status`。某一块初始化失败时，宿主清理已完成的初始化工作，整批不登记。应用须在登记前完成所需的设备同步。遍历大块不授予覆盖池内元数据或在用对象的权限。
+
+```cpp
+template <typename InitBlock>
+Status InitAndRegister(TransferEngine &te, const BufferAllocator &memory,
+                       InitBlock &initBlock)
+{
+    const auto desc = memory.Describe();
+    for (const auto &block : desc.blocks) {
+        auto status = initBlock(block);
+        if (!status.IsOk()) {
+            return status;
+        }
+    }
+    return te.RegisterMemory(desc);
+}
+```
+
+### 1.2 BufferAllocator 接口
+
+```cpp
 class BufferAllocator {
 public:
     enum class Type { SHM, FABRIC_MEMORY, DEVICE };
@@ -41,29 +96,24 @@ public:
                          std::unique_ptr<BufferAllocator> &out);
 
     /// @brief Describe the initialized native blocks without allocating object space.
-    /// @return One read-only descriptor covering all ready blocks and their known attributes.
+    /// @return A snapshot of all initialized blocks and their known attributes.
     virtual MemoryDesc Describe() const = 0;
 
-    /**
-     * @brief Allocate one contiguous buffer in the local address space.
-     * @param[in] size Requested length in bytes. Must be positive.
-     * @param[out] buffer Empty handle that receives the allocation on success.
-     * @return K_OK on success, K_INVALID for an invalid request, or
-     *         K_OUT_OF_MEMORY if no suitable range is available.
-     */
-    virtual Status Allocate(size_t size, Buffer &buffer) = 0;
+    /// @brief Allocate one contiguous range from an initialized block.
+    /// @param[in] size Positive number of requested bytes.
+    /// @return The allocation base, or nullptr if no suitable range exists.
+    virtual void *Allocate(size_t size) = 0;
 
-    /**
-     * @brief Return a buffer to the allocator that issued it.
-     * @param[in,out] buffer Live allocation. Invalidated only on success.
-     * @pre The caller has ended all uses of this allocation.
-     * @return K_OK on success or K_INVALID for a foreign or invalid handle.
-     */
-    virtual Status Free(Buffer &buffer) = 0;
+    /// @brief Return a live allocation to the issuing allocator.
+    /// @param[in] addr Original allocation base. A null pointer is a no-op.
+    /// @pre All uses have ended. Return each allocation exactly once.
+    virtual void Free(void *addr) = 0;
 };
 ```
 
-申请失败时输出保持为空，平台错误通过 `Status` 传回。归还失败时调用方保留句柄，并按错误原因处理。调用方须先结束其他组件对该范围的使用，分配器无法通过地址判断外部设备是否仍在访问。池内归还成功后，该位置可以再次分配，底层大块内存仍由原所有者持有。
+`Create` 报告配置、运行时和原生资源初始化错误。`Allocate` 只在已就绪的大块内寻找空间。对正长度申请，`nullptr` 表示当前无法提供所需的连续区间。成功时返回的指针属于原地址域，HBM 地址须通过相应的设备访问机制使用。
+
+宿主保留申请首地址和长度，即使传输只使用其中一个子区间，归还时仍传入原首地址。`Free(nullptr)` 不执行操作。调用方负责排空所有访问，禁止交回内部地址、跨实例归还或重复归还。同址复用后，指针值无法区分前后两次分配。归还对象不撤销大块登记。
 
 ## 2. 原生资源获取与空间管理
 
@@ -76,7 +126,7 @@ public:
 
 `Free` 归还的是本次申请对应的区间。池内对象归还后，底层大块仍可用于其他对象，原有的 TE 登记继续有效。TE 负责探测 NUMA 分布、验证可用传输后端，分配策略无需维护传输拓扑。
 
-同一范围同时只能有一个分配器决定哪些字节可以再次分配。池记录每次申请所属的大块、实际占用和归还位置。对象不能跨越两个独立大块。若两个大块各剩 3 MiB 的连续空间，一次 4 MiB 的申请无法由这两个区间拼成。固定容量的池找不到合适范围时返回 `K_OUT_OF_MEMORY`。
+同一范围同时只能有一个分配器决定哪些字节可以再次分配。池记录每次申请所属的大块、实际占用和归还位置。对象不能跨越两个独立大块。若两个大块各剩 3 MiB 的连续空间，一次 4 MiB 的申请无法由这两个区间拼成。固定容量的池找不到合适范围时返回 `nullptr`。
 
 ## 3. FabricMem 多设备分配
 
@@ -117,15 +167,15 @@ sequenceDiagram
     T-->>W: 返回整批登记成功
     loop 每个对象的生命周期
         W->>A: Allocate 申请对象空间
-        A-->>W: 返回块内的 Buffer
+        A-->>W: 返回对象首地址
         W->>W: 持有对象并确认可访问范围
         W->>T: TransferSync 使用对象地址和长度
         T-->>W: 传输结束
-        W->>W: 撤销旧授权并确认所有访问和引用结束
-        W->>A: Free 归还对象空间
+        W->>W: 停止旧提交与重试并确认所有访问和引用结束
+        W->>A: Free 传入原首地址
     end
     Note over W,A: 停止新分配，等待所有对象归还
-    W->>T: 撤销发布并用原 MemoryDesc 调用 UnregisterMemory
+    W->>T: 用原 MemoryDesc 调用 UnregisterMemory
     T->>T: 停止整批新访问并逐块排空和注销
     T-->>W: 确认整批注销成功
 ```
@@ -143,16 +193,19 @@ sequenceDiagram
 
 ## 4. 登记与回收
 
-对于框架已有的 DDR 或 HBM，应用用 `std::vector<std::pair<void *, size_t>>` 收集各范围的首地址和字节数，调用 `te.RegisterMemory(ranges)`。注销时传入同一批范围。登记不转移内存所有权，向其他进程开放内存还需[发布获准范围](../segment/详细设计.md)。[TE 登记流程](../transfer_engine/详细设计.md#21-登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#65-hixl)分别定义通用登记和后端注册条件。
+对于框架已有的 DDR 或 HBM，应用用 `std::vector<std::pair<void *, size_t>>` 收集各范围的首地址和字节数，调用 `te.RegisterMemory(ranges)`。注销时传入同一批范围。
 
-- **复用对象空间。** `TransferAsync` 受理后，`Wait` 超时不会取消传输，`tasks[i].state` 仍可能为 `PENDING`。宿主必须保持相关内存有效。单项终态只解除该项占用。`Request.source` 可指向已登记范围内部。宿主固定对象版本，校验整个读写范围，撤销旧授权且确认所有旧访问结束后才能归还对象。下一次分配使用新的对象身份。硬件凭据不能限制到授权范围时，跨隔离域访问应走受信代理或拒绝。
-- **注销大块。** 池停止接收申请且所有对象均已归还后，宿主撤销相关发布，用原快照调用 `te.UnregisterMemory(desc)`。大块布局和分配属性不变时可直接调用 `te.UnregisterMemory(allocator.Describe())`。返回 `K_NOT_READY` 时保持整批内存有效，待访问排空后用原输入重试。一个 TE 实例注销成功不影响其他实例。
+两种登记方式均可省略第二个参数 `mode`，默认允许对端读写。宿主可传入 `AccessMode::RDONLY` 或 `AccessMode::WRONLY` 限定方向。同一批次共用一个模式。`MemoryDesc` 保持不变。TE 在[打开段时](../segment/详细设计.md#2-发布与授权)确认对端的实际权限。[TE 登记流程](../transfer_engine/详细设计.md#21-登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#65-hixl)分别定义通用登记和后端注册条件。
+
+- **复用对象空间。** `TransferAsync` 受理后，`Wait` 超时不会取消传输，`tasks[i].state` 仍可能为 `PENDING`。宿主必须保持相关内存有效。单项终态只解除该项占用。`Request.source` 可指向已登记范围内部。宿主固定对象版本，校验读写范围。归还前须停止旧请求的提交与重试，确认所有排队任务、在途传输和业务引用均已结束。下一次分配使用新的对象身份。硬件凭据不能限制到授权范围时，跨隔离域访问应走受信代理或拒绝。
+- **注销大块。** 池停止接收申请且所有对象均已归还后，宿主用原快照调用 `te.UnregisterMemory(desc)`，由 TE 阻止新访问并排空相关引用。大块布局和分配属性不变时可直接调用 `te.UnregisterMemory(allocator.Describe())`。返回 `K_NOT_READY` 时保持整批内存有效，待访问排空后用原输入重试。一个 TE 实例注销成功不影响其他实例。
 - **释放大块。** 宿主确认各实例均已注销、视图已归还、其他设备访问均已结束后，由原所有者逐块释放。地址再次使用时重新登记，旧的授权和注销重试不得作用于新分配。
 
 [MemoryEngine](../memory_engine/README.md) 后续可协调跨节点内存访问，实际分配和回收仍由资源所在节点执行。
 
 ## 5. 验收
 
+- 申请后验证首地址和有效长度。空间不足时返回 `nullptr`，不影响在用对象。用原首地址归还后，空间可复用。验证 `Free(nullptr)` 不改变占用。
 - 按类型传入 JSON 字符串。验证零容量、非对象 JSON、缺少所需参数及错误类型均不会交付实例。创建成功后只用基类申请和归还。
 - 在 16 个设备上申请 256 GiB，检查 `Describe()` 返回的单份描述覆盖 16 块内存，每块 16 GiB、设备归属正确、地址范围互不重叠。对不等分或不满足对齐的容量，确认未发生原生分配。
 - 在设备 3 分配，由绑定设备 7 的线程登记，确认只在设备 3 对应的引擎上注册。反复申请和归还 4 MiB 对象，原生注册次数始终为 16。

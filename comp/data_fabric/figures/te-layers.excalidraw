@@ -1950,9 +1950,9 @@
     {
       "id": "buffer-content",
       "type": "text",
-      "x": 365.857421875,
+      "x": 367.64453125,
       "y": 840,
-      "width": 266.28515625,
+      "width": 262.7109375,
       "height": 30,
       "angle": 0,
       "strokeColor": "#193455",
@@ -1975,8 +1975,8 @@
       "updated": 1797800000000,
       "link": null,
       "locked": false,
-      "text": "DDR / HBM    →    Buffer",
-      "originalText": "DDR / HBM    →    Buffer",
+      "text": "DDR / HBM    →    void *",
+      "originalText": "DDR / HBM    →    void *",
       "fontSize": 24,
       "fontFamily": 2,
       "textAlign": "center",
@@ -1984,7 +1984,7 @@
       "containerId": null,
       "autoResize": true,
       "lineHeight": 1.25,
-      "rawText": "DDR / HBM    →    Buffer"
+      "rawText": "DDR / HBM    →    void *"
     },
     {
       "id": "storage-box",
