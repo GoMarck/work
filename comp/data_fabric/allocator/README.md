@@ -4,8 +4,8 @@
 
 | 设计文档 | 重点内容 |
 | --- | --- |
-| [BufferAllocator 详细设计](BufferAllocator详细设计.md) | [内存分配与归还](BufferAllocator详细设计.md#1-分配与归还)、[原生资源获取与空间管理](BufferAllocator详细设计.md#2-原生资源获取与空间管理)、[FabricMem 多设备分配](BufferAllocator详细设计.md#3-fabricmem-多设备分配)、[登记与回收](BufferAllocator详细设计.md#4-登记与回收) |
-| [StorageAllocator 详细设计](StorageAllocator详细设计.md) | [单节点多盘与命名空间](StorageAllocator详细设计.md#1-单节点的分配范围)、[容量与登记](StorageAllocator详细设计.md#11-创建实例与登记)、[位置换算](StorageAllocator详细设计.md#2-从分配位置到传输位置)、[KV Cache 与 Spill](StorageAllocator详细设计.md#3-kv-cache-与-spill)、[本机与远端回读](StorageAllocator详细设计.md#4-本机与远端回读) |
+| [BufferAllocator 详细设计](BufferAllocator详细设计.md) | [内存分配与归还](BufferAllocator详细设计.md#分配与归还)、[原生资源获取与空间管理](BufferAllocator详细设计.md#原生资源获取与空间管理)、[FabricMem 多设备分配](BufferAllocator详细设计.md#fabricmem-多设备分配)、[登记与回收](BufferAllocator详细设计.md#登记与回收) |
+| [StorageAllocator 详细设计](StorageAllocator详细设计.md) | [单节点多盘与命名空间](StorageAllocator详细设计.md#单节点的分配范围)、[容量与登记](StorageAllocator详细设计.md#创建实例与登记)、[位置换算](StorageAllocator详细设计.md#从分配位置到传输位置)、[KV Cache 与 Spill](StorageAllocator详细设计.md#31-kv-cache-与-spill)、[本机与远端回读](StorageAllocator详细设计.md#本机与远端回读) |
 | [TransferEngine 概要设计](../transfer_engine/概要设计.md) | [段和传输请求](../transfer_engine/概要设计.md#43-核心概念与资源抽象)、[SDK 与 Worker 的 Set 和 Get](../transfer_engine/概要设计.md#48-datasystem-集成设计) |
 
-本轮的三个接口问题见[Allocator 与 TE 评审清单](../待讨论问题.md#一allocator-与-te-的三个待讨论问题)。
+实现选择和联调问题见[Allocator 与 TE 评审清单](../待讨论问题.md#一allocator-与-te-的三个待讨论问题)。
