@@ -201,7 +201,7 @@ sequenceDiagram
 
 对于框架已有的 DDR 或 HBM，应用用 `std::vector<std::pair<void *, size_t>>` 收集各范围的首地址和字节数，调用 `te.RegisterMemory(ranges)`。注销时传入同一批范围。
 
-两种登记方式均可省略第二个参数 `mode`，默认允许对端读写。宿主可传入 `Permission::RDONLY` 或 `Permission::WRONLY` 限定方向。同一批次共用一个模式。`MemoryDesc` 保持不变。TE 在[打开段时](../segment/详细设计.md#2-发布与授权)确认对端的实际权限。[TE 登记流程](../transfer_engine/详细设计.md#登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#hixl)分别定义通用登记和后端注册条件。
+两种登记方式均可省略第二个参数 `mode`，默认允许对端读写。宿主可传入 `Permission::RDONLY` 或 `Permission::WRONLY` 限定方向。同一批次共用一个模式。`MemoryDesc` 保持不变。TE 在[打开段时](../transfer_engine/详细设计.md#发布与授权)确认对端的实际权限。[TE 登记流程](../transfer_engine/详细设计.md#登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#hixl)分别定义通用登记和后端注册条件。
 
 - **复用对象空间。** `TransferAsync` 受理后，`Wait` 超时不会取消传输，`tasks[i].state` 仍可能为 `PENDING`。宿主必须保持相关内存有效。单项终态只解除该项占用。`Request.source` 可指向已登记范围内部。宿主固定对象版本，校验读写范围。归还前须停止旧请求的提交与重试，确认所有排队任务、在途传输和业务引用均已结束。下一次分配使用新的对象身份。硬件凭据不能限制到授权范围时，跨隔离域访问应走受信代理或拒绝。
 - **注销大块。** 池停止接收申请且所有对象均已归还后，宿主用原快照调用 `te.UnregisterMemory(desc)`，由 TE 阻止新访问并排空相关引用。大块布局和分配属性不变时可直接调用 `te.UnregisterMemory(allocator.Describe())`。返回 `K_NOT_READY` 时保持整批内存有效，待访问排空后用原输入重试。一个 TE 实例注销成功不影响其他实例。
