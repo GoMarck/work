@@ -2,7 +2,7 @@
 
 | 属性 | 内容 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-15 / 2026-12-25 |
+| 创建 / 修改 | 2026-12-15 / 2026-12-26 |
 | 阶段 | 节点内多盘与命名空间分配、TE 联调、重启恢复 |
 | 前置 | [Allocator 概要设计](概要设计.md#21-设计目标与问题映射) · [TE 存储寻址](../transfer_engine/详细设计.md#段与文件成员) |
 
@@ -10,7 +10,7 @@
 
 KV Cache 和 Spill 可以共用一组 SSD。业务若自行选择文件、维护空闲位置，很难共享容量，也难以在重启后辨认哪些区间仍被占用。
 
-Worker 通过 `StorageAllocator` 预留 SSD 空间并保留原始 `StorageAllocator::Allocation`。SDK 发起 `Set` 时，Worker 向 SDK 交付 `Location` 和获准写入的起点、长度。Worker 主动落盘时可直接使用自己持有的位置。两种场景都由 TransferEngine（TE）执行写入。**分配器决定数据在受管范围内的落点，TE 选择传输路径，DataSystem 决定副本何时发布和淘汰。**
+Worker 只向 `StorageAllocator::Allocate` 指定所需字节数。分配器选择存储成员并预留区间，Worker 保存原始 `StorageAllocator::Allocation`。SDK 发起 `Set` 时，Worker 向 SDK 交付 `Location` 和获准写入的起点、长度。Worker 主动落盘时可直接使用自己持有的位置。两种场景都由 TransferEngine（TE）执行写入。**分配器决定数据在受管范围内的落点，TE 选择传输路径，DataSystem 决定副本何时发布和淘汰。**
 
 [Allocator 概要设计](概要设计.md#43-分配器与-te-如何协作)说明分配器如何与 TE 协作。第 5 章的接口覆盖文件与块设备。受管文件和规划中的 OBS/S3 对象都需支持[独占与共享布局](#独占与共享布局)。外部存储的寻址和提交接口另行定义。
 
@@ -89,7 +89,7 @@ classDiagram
         +Create(type, capacity, extraArgs, out) Status
         +Describe() StorageDesc
         +Allocate(size, out) Status
-        +Free(allocation) Status
+        +Free(allocation) void
         +GetSpaceInfo(info) Status
     }
     class StorageDesc
@@ -185,7 +185,7 @@ sequenceDiagram
         W->>W: 核验版本与可靠性要求
         Note over W: 淘汰时撤权并确认全部使用结束
         W->>A: Free 原始 Allocation
-        A-->>W: 回收成功
+        Note over A,W: 归还成功时清空传入的 Allocation
     else SDK 失联且旧写入未确认结束
         W->>W: 保持原分配并隔离范围
     end
@@ -206,7 +206,7 @@ Worker 为每条 KV 单独申请空间，保存业务 Key、版本与原分配�
 
 **共享文件上的两笔分配。** A 和 B 在同一目录的文件 42 内，`Location` 完全相同。A 的 `Allocation` 从 0 开始，长度 4 MiB。B 从 4 MiB 开始，长度 8 MiB。只读 B 内偏移 64 KiB 处的 8 KiB 时，SDK 提交的 `targetOffset` 为 `4 MiB + 64 KiB`，`length` 为 8 KiB。归还 B 时仍交回起点 4 MiB、长度 8 MiB 的原始分配。
 
-文件布局与寻址方式彼此独立。例如，UCM 即使为每个块单独创建文件，调用方仍按 UCM 块标识访问。详见[外部存储寻址](../transfer_engine/概要设计.md#外部存储寻址规划中)。
+独占和共享布局使用同一套位置描述。规划中的对象存储由分配器生成对象键，或选择正在聚合的受管对象。回读时使用已发布的位置和获准范围，无需再次申请。
 
 #### 多个业务 Key 共用一个云对象（规划中）
 
@@ -247,14 +247,15 @@ flowchart TB
 
 `Location` 只描述成员。TE 先按 `targetId` 找到目标段，再用 `locId` 查找已登记的条目。条目类型决定后续字段要求。下表对应 [TE 的 C++ 声明](../transfer_engine/详细设计.md#transferengine-公开声明)。
 
-| 资源 | `locId` 选定的条目 | `fileId` | `key` |
+| 资源 | `locId` 选定的条目 | `member` 的取值 | 分配器交付的 `Location` 示例 |
 | --- | --- | --- | --- |
-| 本地或共享文件 | 受管目录 | 目录内的非零文件编号 | 省略 |
-| NVMe 或 NVMe-oF | 命名空间窗口 | 省略 | 省略 |
-| OBS/S3（规划中） | 存储桶及获准访问范围 | 省略 | 完整对象键 |
-| UCM 按键接口（规划中） | Store 访问范围 | 省略 | 原始块标识 |
+| 本地或共享文件 | 受管目录 | `Location::File`，含目录内非零的 `fileId` | `Location{dirId, Location::File{42}}` |
+| NVMe 或 NVMe-oF | 命名空间窗口 | `std::monostate`，无需补充信息 | `Location{nsId}` |
+| OBS/S3（规划中） | 存储桶及获准访问范围 | `Location::Object`，含完整的 `key` | `Location{bucketId, Location::Object{"cache/42"}}` |
 
-`fileId` 与 `key` 互斥。缺少必填字段、出现多余字段、编号无效或条目类型不受支持时，在提交 I/O 前拒绝该项。当前 `StorageAllocator::Type` 支持 `LOCAL_DISK` 与 `NVME`。`key` 为按键后端预留，`Allocate(size, out)` 由分配器选择落点，指定已有键的访问与新建分配分开处理。
+表中的 `dirId`、`nsId` 和 `bucketId` 均为分配器生成的 `LocationID`。`member` 一次只取一种值。只有登记条目自身足以定位成员时，分配器才省略第二个构造参数。TE 在提交 I/O 前核验条目与成员是否匹配。例如，仅传受管目录的 `locId` 无法指定某个文件。
+
+当前 `StorageAllocator::Type` 支持 `LOCAL_DISK` 与 `NVME`。`Allocate(size, out)` 只接受大小作为分配条件。`Location::Object` 为后续接入预留，首版不提供指定对象键创建或按键访问未纳管对象的入口。
 
 #### LocationID 编码与跨进程交付
 
@@ -267,15 +268,15 @@ flowchart TB
 | 15–8 | 内部实例编号 | 8 位，取值 1 至 255，0 保留。工厂统一管理进程内的实例编号，保留仍需恢复的绑定 |
 | 7–0 | `entryIndex` | 8 位，取值 0 至 255。每个实例最多登记 256 个目录或命名空间窗口 |
 
-`Describe()` 导出实例身份与编号的绑定。工厂从持久记录恢复已有编号，新建时检查冲突和容量。超出编号范围时返回错误，禁止截断或回绕。`OpenSegment` 交换获准条目的原编号和定位依据。即使接收方只能看到部分条目，也沿用原始 `entryIndex`。TE 在目标段中按实例编号和条目编号查表。不可见条目或 `fileId` 与资源类型不匹配时，TE 在提交 I/O 前拒绝该项。
+`Describe()` 导出实例身份与编号的绑定。工厂从持久记录恢复已有编号，新建时检查冲突和容量。超出编号范围时返回错误，禁止截断或回绕。`OpenSegment` 交换获准条目的原编号和定位依据。即使接收方只能看到部分条目，也沿用原始 `entryIndex`。TE 在目标段中按实例编号和条目编号查表。条目不可见或 `member` 与资源类型不匹配时，TE 在提交 I/O 前拒绝该项。
 
-例如，实例 7 的目录 1 和目录 2 都有文件 42。两个位置的 `locId` 分别为 `0x1000000000000701` 和 `0x1000000000000702`。后者按大端序编码为 `10 00 00 00 00 00 07 02`，其中首字节的高 4 位为版本 1，最后两个字节分别为实例编号 7 和条目编号 2。实例 8 的命名空间窗口 1 对应 `locId = 0x1000000000000801`，省略 `fileId` 和 `key`。NVMe-oF 的多条路径共用同一条目。
+例如，实例 7 的目录 1 和目录 2 都有文件 42。两个位置的 `locId` 分别为 `0x1000000000000701` 和 `0x1000000000000702`。后者按大端序编码为 `10 00 00 00 00 00 07 02`，其中首字节的高 4 位为版本 1，最后两个字节分别为实例编号 7 和条目编号 2。实例 8 的命名空间窗口 1 对应 `locId = 0x1000000000000801`，对应的 `member` 为 `std::monostate`。NVMe-oF 的多条路径共用同一条目。
 
 `FileID` 为 `uint64_t`。每个受管目录从 1 开始独立递增，文件删除后编号永久停用。同一目录中的新文件使用新编号。不同目录中的文件可以同名，由 `locId` 中的实例编号和条目编号区分。单对象文件的区间可从偏移 0 开始，容器文件内的多个区间共用文件编号，以偏移和长度区分。
 
 执行端在已登记的根目录下按命名规则和 `fileId` 定位文件。该规则以分配器独占目录为前提。若其他程序绕过分配器替换文件，仅凭 `Location` 无法识别任意同名替换。Transport 可按后端能力增加文件身份核验，发现不匹配时拒绝访问。
 
-**文件与块设备的位置交付。** Worker 交付 `Location` 和获准的字节范围。文件与块设备首版消息中的这部分按 `locId`、获准起点、获准长度、文件编号的顺序写入四个 8 字节无符号大端整数，共 32 字节。文件编号槽为 0 时仅允许块设备，解码为未设置 `fileId`。起点和长度由业务消息单独交付，不写入 `Location`。按键位置需要保留完整键值，不能套用这个定长格式。禁止直接发送 C++ 结构体的内存镜像。
+**文件与块设备的位置交付。** Worker 交付 `Location` 和获准的字节范围。文件与块设备首版消息中的这部分按 `locId`、获准起点、获准长度、文件编号的顺序写入四个 8 字节无符号大端整数，共 32 字节。文件编号槽为非零值时解码为 `Location::File{fileId}`，为 0 时解码为 `std::monostate`。接收方按登记条目校验该槽。目录只接受非零文件编号，命名空间窗口只接受 0。起点和长度由业务消息单独交付，不写入 `Location`。对象键的编码留待接入时定义。禁止直接传输 C++ 对象的内存镜像或依赖 `variant` 的分支序号。
 
 SDK 校验范围后填写 `Request.targetOffset` 和 `Request.length`。TE 按段句柄核验提供方身份、登记代次和已开放范围。DataSystem 核验预留、对象版本和本次可访问的子区间。
 
@@ -288,7 +289,8 @@ SDK 校验范围后填写 `Request.targetOffset` 和 `Request.length`。TE 按�
 | 预留成功 | 从空闲范围移出实际占用，记录原始区间与对齐填充 | 即使业务尚未发布，也不能再次交付 |
 | 申请失败 | 撤销本次占用，保持出参不变 | 已预留的文件编号不得回绕复用 |
 | 停止授权但旧访问未排空 | 宿主继续持有原分配，不调用 `Free` | 分配器仍将该范围视为在用 |
-| 核验原分配并归还成功 | 一次性回收实际占用，清空传入位置 | 后续可重用相同坐标，旧预留由宿主拦截 |
+| 核验原分配并归还成功 | 结束该笔分配，清空传入的 `Allocation`。分配器负责后续物理回收 | 仅可重新分配的空间计入 `freeBytes`，旧预留由宿主拦截 |
+| 归还失败 | 传入的记录与原有占用保持不变 | 不增加可用容量 |
 
 #### 重启与恢复
 
@@ -348,7 +350,7 @@ Worker 向 `workerTe` 登记存储实例。SDK 在 `OpenSegment` 时取得存储
 
 #### 申请与归还
 
-`Describe()` 按值返回可复制的只读描述。`Allocate` 和 `Free` 均返回 `Status`，由 `StorageAllocator::Allocation` 承载原分配。`Location` 的公共声明见 [TE 公开声明](../transfer_engine/详细设计.md#transferengine-公开声明)。[内存申请](BufferAllocator详细设计.md#bufferallocator-接口)直接返回指针。
+`Describe()` 按值返回可复制的只读描述。`Allocate` 返回 `Status`，成功时通过 `StorageAllocator::Allocation` 交付原分配。`Free` 无返回值，归还成功时将传入的记录重置为 `Allocation{}`，失败时保持原样。`Location` 的公共声明见 [TE 公开声明](../transfer_engine/详细设计.md#transferengine-公开声明)。[内存申请](BufferAllocator详细设计.md#bufferallocator-接口)直接返回指针。
 
 ```cpp
 // Read-only description of an initialized storage instance.
@@ -401,10 +403,11 @@ public:
     virtual Status Allocate(uint64_t size, Allocation &out) = 0;
 
     /// @brief Return a complete allocation after all uses have ended.
-    /// @param[in,out] allocation Original allocation. Cleared only on success.
+    /// @param[in,out] allocation Original allocation. Reset to Allocation{} on success.
+    ///                          Unchanged on failure.
     /// @pre The owner has verified the current allocation and ended all access.
-    /// @return K_OK on success or K_INVALID for an unknown or incomplete range.
-    virtual Status Free(Allocation &allocation) = 0;
+    /// @note Physical reclamation may finish after the allocation is released.
+    virtual void Free(Allocation &allocation) = 0;
 
     /// @brief Inspect available space without reserving it.
     /// @param[out] info Consistent snapshot of this instance on success.
@@ -501,13 +504,13 @@ TE 的 P0 回环可验证位置解析。P1、P2 分别验证内存后端，文�
 
 ### 8.1 单元测试
 
-验证 `LocationID` 的版本位、保留位、实例编号与条目边界，以及文件与块设备 32 字节位置消息的编解码。验证文件编号 0 仅可解码为块设备的空字段，拒绝同时携带文件编号与键的请求。对首版最大合法编号和超范围输入分别验证往返一致与拒绝。构造总空闲量足够但没有单个连续区间的场景，检查申请失败且占用和输出保持不变。
+验证 `LocationID` 的版本位、保留位、实例编号与条目边界，以及文件与块设备 32 字节位置消息的编解码。验证文件编号槽为 0 时得到 `std::monostate`，非零时得到带原编号的 `Location::File`。拒绝目录缺少文件编号、命名空间携带文件编号、成员类型与登记条目不符的请求。对首版最大合法编号和超范围输入分别验证往返一致与拒绝。构造总空闲量足够但没有单个连续区间的场景，检查申请失败且占用和输出保持不变。
 
 ### 8.2 集成与系统测试
 
 | 测试 | 对应用例与目标 | 验收范围 | 预期行为 |
 | --- | --- | --- | --- |
-| IT1a | UC1，目标 2 |  容量与分配 | 分别验证正数上限和 `ALL_CAPACITY`。同一文件系统的多个目录不得重复计算可用空间。并发预留互斥，失败不扣减容量，重复归还被拒绝 |
+| IT1a | UC1，目标 2 |  容量与分配 | 分别验证正数上限和 `ALL_CAPACITY`。同一文件系统的多个目录不得重复计算可用空间。并发预留互斥，失败不扣减容量。归还不完整区间时记录和占用保持不变。成功归还后原记录清空，重复归还不增加可用容量 |
 | IT1b | UC1，目标 2 |  目录管理权 | 第二个实例不能接管仍由原实例管理的目录。同一实例可管理多块盘上的专用目录。授权 SDK 可直接读写已有文件的获准区间 |
 | IT2a | UC2，目标 3 | 多盘与动态文件 | 两个目录下同名、同偏移的数据分别读回。同一目录创建同名文件时拒绝覆盖。删除文件后新建文件不复用旧编号。区间复用后由 DataSystem 拒绝旧预留的访问 |
 | IT2b | UC2，目标 3 | NVMe 与 NVMe-oF | 同一实例下两个命名空间的相同偏移分别读回，切换路径不改变分配。校验非零受管起点、块大小、对齐、越界与授权 |
