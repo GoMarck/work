@@ -109,7 +109,7 @@ classDiagram
 
 ### 4.2 开发视图
 
-按职责建议以下代码布局，文件与命名空间实现共享位置表示，分别维护介质相关的约束。
+`allocator/` 与 `transfer_engine/`、`plugin/` 同级。StorageAllocator 的创建入口通过共用加载框架选择实现。文件和命名空间实现共享位置表示，各自维护介质约束。分配器与执行存储 I/O 的 Transport 分别加载。例如管理本地目录不要求加载 NVMe 专用传输库。以下为分配器内部的建议布局。
 
 ```text
 allocator/

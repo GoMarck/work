@@ -103,7 +103,7 @@ classDiagram
 
 ### 4.2 开发视图
 
-按职责建议以下代码布局，具体类型与平台依赖留在实现目录中。
+`allocator/` 与 `transfer_engine/`、`plugin/` 同级。BufferAllocator 的创建入口通过共用加载框架选择具体实现，设备 SDK 依赖留在相应插件中。原生内存的申请与回收由分配器负责，TE 内部的 Platform 在登记时按需补充探测。以下为分配器内部的建议布局。
 
 ```text
 allocator/
