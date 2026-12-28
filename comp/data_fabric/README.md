@@ -2,9 +2,9 @@
 
 [总体设计](概要设计.md)说明 DataSystem、传输引擎和分配器的职责边界。按评审主题阅读 [TransferEngine 概要设计](transfer_engine/概要设计.md)或 [Allocator 概要设计](allocator/概要设计.md)。
 
-评审组件边界时，先看[源码与依赖](概要设计.md#组件目录与依赖方向)和[发布范围](概要设计.md#83-发布和兼容策略)，再看[实例初始化与插件加载](transfer_engine/详细设计.md#52-部署与初始化参数)。[评审清单](待讨论问题.md)按组件、调用链、内部模块、第三方依赖、构建与交付组织。
+评审组件边界时，先看[源码与依赖](概要设计.md#组件目录与依赖方向)和[发布范围](概要设计.md#83-发布和兼容策略)，再看[插件发现与加载](plugin/详细设计.md)和[实例初始化](transfer_engine/详细设计.md#52-部署与初始化参数)。[评审清单](待讨论问题.md)按组件、调用链、内部模块、第三方依赖、构建与交付组织。
 
-三篇组件详细设计共用[八章模板](详细设计模板.md)。第 3 章说明调用方看到的行为，第 4 章解释内部协作，第 5 章集中列出接口，第 8 章按场景验证结果。
+四篇组件详细设计共用[八章模板](详细设计模板.md)。第 3 章说明调用方看到的行为，第 4 章解释内部协作，第 5 章集中列出接口，第 8 章按场景验证结果。
 
 ## TransferEngine
 
@@ -26,6 +26,10 @@
 1. [Allocator 概要设计](allocator/概要设计.md)介绍内存与存储的[职责边界](allocator/概要设计.md#22-设计原则与职责边界)。先看 [C++ 用户侧接口](allocator/概要设计.md#51-c-用户侧接口)，再从[创建参数和 Worker 调用示例](allocator/概要设计.md#52-接入变化)开始，跟随一次 [Set 写入](allocator/概要设计.md#set-写入内存或存储)，核对[空间归还和异常处理](allocator/概要设计.md#44-归还注销与异常处理)。
 2. [BufferAllocator 详细设计](allocator/BufferAllocator详细设计.md)说明[原生资源获取与空间管理](allocator/BufferAllocator详细设计.md#原生资源获取与空间管理)和 [FabricMem 多设备分配](allocator/BufferAllocator详细设计.md#fabricmem-多设备分配)。
 3. [StorageAllocator 详细设计](allocator/StorageAllocator详细设计.md)说明[多盘和命名空间的容量约定](allocator/StorageAllocator详细设计.md#创建实例与登记)和[从分配位置到传输位置的换算](allocator/StorageAllocator详细设计.md#从分配位置到传输位置)。
+
+## Plugin 共用插件加载框架
+
+[Plugin 详细设计](plugin/详细设计.md)说明 Transport、Platform 与分配器如何共用动态加载能力。接入新实现时，先看[导出声明](plugin/详细设计.md#开发者扩展接口)和[内置索引](plugin/详细设计.md#uc1-从导出声明到内置索引)。排查启动问题时，按[选择与启动](transfer_engine/详细设计.md#传输后端的选择与启动)、[校验与诊断](plugin/详细设计.md#63-风险与诊断)、[多实例与退出](plugin/详细设计.md#uc4-并发首次加载与退出)的顺序检查。
 
 ## 系统架构与其他模块
 
