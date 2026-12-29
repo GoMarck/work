@@ -18,6 +18,7 @@
 | --- | --- |
 | 调用 TE | [C++ 声明](transfer_engine/详细设计.md#transferengine-公开声明) · [Python 绑定](transfer_engine/详细设计.md#python-绑定) · [完成与故障处理](transfer_engine/详细设计.md#完成与故障处理) |
 | 访问另一个 TE 的资源 | [Segment 的发布与访问](transfer_engine/详细设计.md#segment-的发布与访问) · [控制通道与描述交换](transfer_engine/详细设计.md#控制通道与描述交换) · [段引用的关闭与刷新](transfer_engine/详细设计.md#段引用的关闭与刷新) |
+| 构建与交付 | [安装目录和头文件](transfer_engine/详细设计.md#公开头文件与安装布局) · [独立与集成构建](transfer_engine/详细设计.md#构建选项与依赖) · [插件构建顺序](plugin/详细设计.md#uc1-从导出声明到内置索引) · [日志接入](transfer_engine/详细设计.md#追踪与日志) |
 | 集成 SDK 和 Worker | [分配器协作](transfer_engine/概要设计.md#与内存和-ssd-分配器协作) · [内存登记与段访问](transfer_engine/详细设计.md#内存登记与段访问) · [Set 和 Get 接入示例](transfer_engine/详细设计.md#sdk-与-worker-接入示例) |
 | 适配新通道 | [Transport 契约](transfer_engine/详细设计.md#54-transport-接口契约) · [SSD](transfer_engine/详细设计.md#ssd-与块设备) · [UB](transfer_engine/详细设计.md#ub-与-urma) · [HIXL](transfer_engine/详细设计.md#hixl) |
 
