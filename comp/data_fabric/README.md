@@ -14,9 +14,9 @@
 2. **第 4 章，如何完成一次传输。** 从[系统分层](transfer_engine/概要设计.md#41-transferengine-在系统中的位置)、[P2P 运行架构](transfer_engine/概要设计.md#42-transferengine-运行架构)和[核心概念与职责](transfer_engine/概要设计.md#43-核心概念与资源抽象)开始。依次阅读[业务接口](transfer_engine/概要设计.md#44-transferengine-对外接口)、[后端接入](transfer_engine/概要设计.md#45-transport-扩展机制)、[探测与按需建链](transfer_engine/概要设计.md#46-模块交互与传输流程)、[选路与分步执行](transfer_engine/概要设计.md#47-关键设计机制)，最后看 [Set 和 Get](transfer_engine/概要设计.md#48-datasystem-集成设计)。
 3. **第 5～6 章，如何接入与验收。** 查阅 [C++ 用户侧接口](transfer_engine/概要设计.md#51-c-用户侧接口)，核对[接口兼容性与接入变化](transfer_engine/概要设计.md#52-接口兼容性与接入变化)和[超时语义](transfer_engine/概要设计.md#53-超时与结果判定)，再按[验收标准](transfer_engine/概要设计.md#6-设计目标达成分析与验收标准)逐项检查设计目标。
 
-[详细设计](transfer_engine/详细设计.md)按接入任务查阅。评审实现时，先看[典型用例](transfer_engine/详细设计.md#3-典型使用场景usecase)，再对照[类图](transfer_engine/详细设计.md#41-类图)、[关键交互](transfer_engine/详细设计.md#43-关键交互)和[测试方案](transfer_engine/详细设计.md#8-测试方案)。
+[详细设计](transfer_engine/详细设计.md)从[现有架构](transfer_engine/详细设计.md#11-现有传输架构as-is)与[目标架构](transfer_engine/详细设计.md#12-目标传输架构to-be)的差异出发，给出[验收条件](transfer_engine/详细设计.md#13-设计目标与验收条件)和[典型用例](transfer_engine/详细设计.md#3-典型使用场景usecase)。模块协作与验证方法见[类图](transfer_engine/详细设计.md#41-类图)、[关键交互](transfer_engine/详细设计.md#43-关键交互)和[测试方案](transfer_engine/详细设计.md#8-测试方案)。
 
-**分模块阅读**　[总篇与阅读顺序](transfer_engine/详细设计.md#阅读导航) → [SegmentManager](transfer_engine/SegmentManager详细设计.md) · [ControlPlane](transfer_engine/ControlPlane详细设计.md) · [Platform](transfer_engine/Platform详细设计.md) · [TransferExecutor](transfer_engine/TransferExecutor详细设计.md) · [Transport](transfer_engine/Transport详细设计.md)。
+**分模块阅读**　[模块职责与接口](transfer_engine/详细设计.md#模块职责与接口) → [SegmentManager](transfer_engine/SegmentManager详细设计.md) · [ControlPlane](transfer_engine/ControlPlane详细设计.md) · [Platform](transfer_engine/Platform详细设计.md) · [TransferExecutor](transfer_engine/TransferExecutor详细设计.md) · [Transport](transfer_engine/Transport详细设计.md)。
 
 **按协议阅读**　[HIXL](transfer_engine/HIXL详细设计.md) · [SHM](transfer_engine/SHM详细设计.md) · [TCP](transfer_engine/TCP详细设计.md) · [UB](transfer_engine/UB详细设计.md)。每篇第 2.2 节标出模块位置，第 4 章说明内部协作，第 6 章集中说明性能和故障处理。
 
