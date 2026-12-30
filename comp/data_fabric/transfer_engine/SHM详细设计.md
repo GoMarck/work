@@ -108,6 +108,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`shm_transport.h`](../api/transfer_engine/transport/shm/shm_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
+
 `transfer_engine/transport/shm/shm_transport.h` 声明后端和内部记录，`shm_transport.cpp` 实现协议及插件导出。独立生成 `libtransport_shm.so`，与 `ShmAllocator` 分别装配。公共接口及 SDK 适配层均不依赖共享映射实现。
 
 ### 4.3 关键交互
@@ -243,7 +245,7 @@ Status AcquireMapping(const ShmTask &task, std::shared_ptr<ShmMapping> &out);
 /// @param[in] task Operation with a checked direction and byte range.
 /// @param[in] mapping Pinned mapping valid for the duration of the copy.
 /// @return Terminal result after all access has stopped.
-backend::Completion Copy(const ShmTask &task, const ShmMapping &mapping);
+Completion Copy(const ShmTask &task, const ShmMapping &mapping);
 ```
 
 `AcquireMapping` 返回准备中时，任务仍由插件持有。进入 `COPYING` 前重新检查代次、权限、范围、截止点和非重叠条件。无法保证源与目标适合 `memcpy` 时，禁止执行有歧义的拷贝。拷贝开始后由当前执行者独占发布终态的责任。取消或计时线程不得提前释放映射。
@@ -309,7 +311,7 @@ SDK 检查 `result.callStatus`，受理后再检查 `result.tasks[0].state`。�
 
 ### 8.1 单元测试（UT）
 
-`shm_transport_test.cpp` 覆盖私有映射、记账 FD、同一对象的连续和不连续偏移、末尾越界、非零映射起点、权限收窄及地址溢出。验证 `Query` 不执行映射，重复状态查询不执行拷贝。
+`tests/ut/transfer_engine/shm_transport_test.cpp` 覆盖私有映射、记账 FD、同一对象的连续和不连续偏移、末尾越界、非零映射起点、权限收窄及地址溢出。验证 `Query` 不执行映射，重复状态查询不执行拷贝。
 
 ### 8.2 集成与系统测试（IT / ST）
 

@@ -1,5 +1,7 @@
 # DataFabric 设计
 
+编码入口见[接口源码与验证方法](api/README.md)。从 [transfer_engine.h](api/include/datasystem/transfer_engine.h) 和 [yr.datasystem.v2](api/python/yr/datasystem/v2/__init__.pyi) 查看用户接口，再按模块核对内部声明。
+
 [总体设计](概要设计.md)说明 DataSystem、传输引擎和分配器的职责边界。按评审主题阅读 [TransferEngine 概要设计](transfer_engine/概要设计.md)或 [Allocator 概要设计](allocator/概要设计.md)。
 
 评审组件边界时，先看[源码与依赖](概要设计.md#组件目录与依赖方向)和[发布范围](概要设计.md#83-发布和兼容策略)，再看[插件发现与加载](plugin/详细设计.md)和[实例初始化](transfer_engine/详细设计.md#52-部署与初始化参数)。[评审清单](待讨论问题.md)按组件、调用链、内部模块、第三方依赖、构建与交付组织。

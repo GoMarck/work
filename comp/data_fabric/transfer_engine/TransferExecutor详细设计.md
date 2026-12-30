@@ -125,6 +125,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`transfer_executor.h`](../api/transfer_engine/core/transfer_executor.h) 和 [`route.h`](../api/transfer_engine/core/route.h)。
+
 | 源码位置 | 交付内容 |
 | --- | --- |
 | `transfer_engine/core/transfer_executor.h`、`.cpp` | 主库内部实现受理、进度和结算。批次记录和结果发布跟随执行器实现 |
@@ -253,12 +255,11 @@ TE 用 `Request.source`、`targetId`、`targetOffset` 和可选的 `location` �
 <details>
 <summary>内存直传的 SelectRoute 实现示例（C++17）</summary>
 
-下例在 `datasystem::transfer` 中使用 `backend::Transport`。`MemoryOrder` 在初始化时生成各场景的顺序。请求到达后，TE 按此顺序保留两端匹配且已完成必要登记准备的实例，排除本次尝试已确认不可用的后端。TE 持有实例，`out` 借用所选后端，失败时为空。后端返回 `K_NOT_READY` 时，此处已没有可补充的本地登记信息，继续查询其他候选。若无后端可用，保留就绪错误。
+下例在 `datasystem::v2` 中使用 `Transport`。`MemoryOrder` 在初始化时生成各场景的顺序。请求到达后，TE 按此顺序保留两端匹配且已完成必要登记准备的实例，排除本次尝试已确认不可用的后端。TE 持有实例，`out` 借用所选后端，失败时为空。后端返回 `K_NOT_READY` 时，此处已没有可补充的本地登记信息，继续查询其他候选。若无后端可用，保留就绪错误。
 
 ```cpp
 #include <set>
 
-using backend::Transport;
 
 /// Build the preference order once per scenario at initialization.
 /// @param[in] enabled Names of successfully started memory transports.
@@ -584,7 +585,7 @@ flowchart LR
 
 ### 4.6 组件接口设计
 
-执行器为主库内部实现。以下内部声明位于 `datasystem::transfer`。`BatchID` 由 TE 内部的执行器在受理时创建。选择函数的 C++17 定义见[选路与调度](#选路与调度)。
+执行器为主库内部实现。以下内部声明位于 `datasystem::v2`。`BatchID` 由 TE 内部的执行器在受理时创建。选择函数的 C++17 定义见[选路与调度](#选路与调度)。
 
 ```cpp
 class TransferExecutor {
@@ -683,7 +684,7 @@ if (status.IsOk()) {
 - 让段查新与取消、到期、停机各自竞争。尚未交接的项不调用后端查询，无迟到提交。验证先提交成功的分支仍等待真实的访问结束。
 - 令两个后端同时借用批次，以稀疏下标取请求。最后一次 `FreeBatch` 返回前访问链接有效，随后执行记录释放。继续按句柄查询，确保结果可读、设备资源和描述引用均已释放。
 
-在 `tests/transfer_executor_test.cpp` 覆盖全部受理、部分拒绝、全拒绝、同一错误级别按最小下标汇总、截止点溢出、取消抢占与重复查询。`tests/route_test.cpp` 交换插件发现顺序，断言首选保持不变。
+在 `tests/ut/transfer_engine/transfer_executor_test.cpp` 覆盖全部受理、部分拒绝、全拒绝、同一错误级别按最小下标汇总、截止点溢出、取消抢占与重复查询。`tests/ut/transfer_engine/route_test.cpp` 交换插件发现顺序，断言首选保持不变。
 
 ### 8.2 集成与系统测试（IT / ST）
 

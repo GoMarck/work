@@ -113,6 +113,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`platform.h`](../api/transfer_engine/platform/platform.h)。
+
 | 建议源码位置 | 交付与依赖 |
 | --- | --- |
 | `transfer_engine/platform/platform.h` | 内部探测契约，避免公开厂商 SDK 类型 |
@@ -322,7 +324,7 @@ auto status = platform.Probe(input, result);
 
 ### 8.1 单元测试（UT）
 
-在 `platform_test.cpp` 覆盖空范围、尾部溢出、同一字段可靠冲突、可选属性缺失和探测器失败，断言原错误及回滚。在 `numa_hints_test.cpp` 覆盖跨桶、桶内平票、桶间平票、未知位置、非主机地址和 128 桶上限。
+在 `tests/ut/transfer_engine/platform_test.cpp` 覆盖空范围、尾部溢出、同一字段可靠冲突、可选属性缺失和探测器失败，断言原错误及回滚。在 `tests/ut/transfer_engine/numa_hints_test.cpp` 覆盖跨桶、桶内平票、桶间平票、未知位置、非主机地址和 128 桶上限。
 
 ### 8.2 集成与系统测试（IT / ST）
 

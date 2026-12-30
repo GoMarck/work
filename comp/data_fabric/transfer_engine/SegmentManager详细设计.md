@@ -148,6 +148,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`segment_manager.h`](../api/transfer_engine/core/segment_manager.h)。
+
 ```text
 transfer_engine/
 ├── core/
@@ -398,7 +400,7 @@ sequenceDiagram
 
 ###### 按原批次注销与变更权限
 
-注销无需传入 `mode`。宿主用同一 TE 和同一种入参调用 `UnregisterMemory(desc)` 或 `UnregisterMemory(ranges)`。TE 按地址域、原基址和长度匹配完整范围集合，受管内存还须匹配原分配属性。顺序不影响匹配。未知范围、子集、拼接多个批次或更改长度均返回 `K_INVALID`，不改变登记。需要独立注销的范围应分批登记。[兼容入口](详细设计.md#独立-te-兼容入口)按旧接口的逻辑地址注销授权成员，适配器通过内部登记表处理，不对新版接口提交原批次的子集。
+注销无需传入 `mode`。宿主用同一 TE 和同一种入参调用 `UnregisterMemory(desc)` 或 `UnregisterMemory(ranges)`。TE 按地址域、原基址和长度匹配完整范围集合，受管内存还须匹配原分配属性。顺序不影响匹配。未知范围、子集、拼接多个批次或更改长度均返回 `K_INVALID`，不改变登记。需要独立注销的范围应分批登记。[宿主迁移适配器](详细设计.md#新旧版本共存)按旧接口的逻辑地址注销授权成员，适配器通过内部登记表处理，不对新版接口提交原批次的子集。
 
 匹配成功后，TE 将整批从可访问范围和导出快照移除，内部保留冲突范围和各后端的清理进度。直至解除登记，禁止重叠登记或按未登记 DDR 访问。其他独立批次继续工作。
 
@@ -411,7 +413,7 @@ sequenceDiagram
 
 **单边访问须单独确认。** TCP 等路径由提供方在执行时核验范围、方向、代次并取得引用。UB、RDMA 单边写可能绕过提供方的队列。宿主须停止交付旧位置，协调使用者停止提交和重试并确认旧操作结束。Transport 按设备与会话语义撤权和排空，SHM Transport 负责停止新访问、排空在途拷贝并解除后端映射。宿主另行确认业务直接持有的视图已停止使用。本地计数归零、对端失联、通知发出或经过固定时间均不能单独证明访问结束。无法隔离旧访问的路径不得用于要求独立撤权的场景。
 
-**变更登记权限。** 宿主先阻断旧访问，再按完整原批次注销，成功后以新 `Permission` 重新登记并取得新代次。重新登记失败时该批保持未登记。日常分配和归还对象无需变更大块登记。兼容入口中共享物理登记的其他逻辑成员仍在使用时，不得提前撤销底层登记。
+**变更登记权限。** 宿主先阻断旧访问，再按完整原批次注销，成功后以新 `Permission` 重新登记并取得新代次。重新登记失败时该批保持未登记。日常分配和归还对象无需变更大块登记。迁移适配器中共享物理登记的其他逻辑成员仍在使用时，不得提前撤销底层登记。
 
 **退出。** TE 停止对外受理后，先拒绝新授权、刷新和引用，再等待执行器交还访问引用。需要在进程内回收大块的宿主须于 `Finalize` 前完成显式注销。余下清理遵循[实例退出次序](详细设计.md#实例隔离与退出)。进程重启后本地句柄及原生记录不持久化。
 
@@ -508,14 +510,14 @@ enum class RegistrationState { PREPARING, READY, REVOKING, ISOLATED };
 struct LocalRegistration {
     RegistrationState state;
     Permission mode;                 // Upper bound on peer access.
-    std::vector<std::shared_ptr<const backend::BufferDesc>> blocks;
+    std::vector<std::shared_ptr<const BufferDesc>> blocks;
     // The manager keeps the original batch identity and per-backend cleanup progress.
 };
 
 struct SegmentSnapshot {
     std::string instanceId;           // Provider identity, distinct across engine instances.
     uint64_t version;
-    std::vector<std::shared_ptr<const backend::BufferDesc>> buffers;
+    std::vector<std::shared_ptr<const BufferDesc>> buffers;
     // Storage entries keep their original indices and effective permissions.
 };
 
@@ -596,8 +598,8 @@ public:
     /// @param[out] refresh True only if the caller must await a shared refresh.
     /// @return OK with both ranges checked or an item-specific status.
     Status ResolveMemory(const Request &request,
-                         std::shared_ptr<const backend::BufferDesc> &source,
-                         std::shared_ptr<const backend::BufferDesc> &target,
+                         std::shared_ptr<const BufferDesc> &source,
+                         std::shared_ptr<const BufferDesc> &target,
                          bool &refresh);
 };
 ```
@@ -735,9 +737,9 @@ Status StartWrite(TransferEngine &te, void *src, SegmentID segment,
 
 | 建议文件 | 输入与触发 | 覆盖点与断言 |
 | --- | --- | --- |
-| `segment_range_test.cpp` | 零长度、整数边界、相邻块、包含冲突、空隙和登记占位 | 范围判定所有分支。合法相邻允许登记，跨块拒绝，准备中禁止按普通 DDR 使用 |
-| `segment_reference_test.cpp` | 重复打开、忙时关闭、关闭后重开、不同实例复用数值地址 | 核对每次打开、关闭的引用变化及不同实例句柄隔离。最后关闭成功后旧 ID 永久无效 |
-| `segment_refresh_test.cpp` | 刷新中再次未命中、请求先后超时、替换快照后迟到响应 | 覆盖所有合并、补查和拒绝分支，不重置单项时限 |
+| `tests/ut/transfer_engine/segment_range_test.cpp` | 零长度、整数边界、相邻块、包含冲突、空隙和登记占位 | 范围判定所有分支。合法相邻允许登记，跨块拒绝，准备中禁止按普通 DDR 使用 |
+| `tests/ut/transfer_engine/segment_reference_test.cpp` | 重复打开、忙时关闭、关闭后重开、不同实例复用数值地址 | 核对每次打开、关闭的引用变化及不同实例句柄隔离。最后关闭成功后旧 ID 永久无效 |
+| `tests/ut/transfer_engine/segment_refresh_test.cpp` | 刷新中再次未命中、请求先后超时、替换快照后迟到响应 | 覆盖所有合并、补查和拒绝分支，不重置单项时限 |
 
 ### 8.2 集成与系统测试（IT / ST）
 

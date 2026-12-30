@@ -112,6 +112,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`tcp_transport.h`](../api/transfer_engine/transport/tcp/tcp_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
+
 `transfer_engine/transport/tcp/tcp_transport.h` 声明后端及私有记录，`tcp_transport.cpp` 负责实例装配和插件导出。帧编解码和事件循环可分别实现，共同构建为 `libtransport_tcp.so`。TE 主库不依赖 TCP 报文类型，TCP 数据通道不借用 DataSystem 的业务 RPC 方法。
 
 **实现边界。** [libzmq](详细设计.md#91-基础依赖与链接边界) 私有静态链接进本插件。开发者只在实现内部使用 C API。`TCPTransport` 保持原有名称和 `Transport` 契约。两端需要支持同一 ZeroMQ 消息协议及 TE 帧版本，普通裸 TCP 服务不能直接作为数据对端。P2P 描述交换独立使用 [Linux Socket](ControlPlane详细设计.md#p2p-控制报文)。
@@ -355,7 +357,7 @@ auto result = te.TransferSync({read});
 
 ### 8.1 单元测试（UT）
 
-在 `tcp_transport_test.cpp` 构造多部分消息缺失、长度溢出、重复序号、路由不可达、旧连接迟到事件和权限拒绝。分别制造接管前额度不足和接管后 `EAGAIN`，确保只有前者返回 `K_TRY_AGAIN`。验证未受理的项不产生完成事件，重复查询不再次发送数据。
+在 `tests/ut/transfer_engine/tcp_transport_test.cpp` 构造多部分消息缺失、长度溢出、重复序号、路由不可达、旧连接迟到事件和权限拒绝。分别制造接管前额度不足和接管后 `EAGAIN`，确保只有前者返回 `K_TRY_AGAIN`。验证未受理的项不产生完成事件，重复查询不再次发送数据。
 
 ### 8.2 集成与系统测试（IT / ST）
 

@@ -132,6 +132,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`hixl_transport.h`](../api/transfer_engine/transport/hixl/hixl_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
+
 在 `transfer_engine/transport/hixl/` 实现 `HixlTransport` 和私有执行逻辑。`BUILD_ASCEND` 构建 `te_plugins/libtransport_hixl.so`，由 [Plugin](../plugin/详细设计.md) 按需加载。设备运行环境提供 CANN 和 HIXL。插件导出示意如下。
 
 ```cpp
@@ -521,10 +523,10 @@ HIXL 保留现有的故障隔离范围。每个原生任务关联其覆盖的原
 
 | 文件 | 用例 | 方法与断言 |
 | --- | --- | --- |
-| `hixl_options_test.cpp` | UT1 绑定和容量 | 参数化设备数、重复编号、乱序列表和容量。校验失败不调整容量或改选设备 |
-| `hixl_transfer_executor_test.cpp` | UT2 引擎和连接 | 模拟同实例代次 7 到 8、相同地址的实例重启。核验刷新期间无旧访问被提前断开 |
-| `hixl_transport_test.cpp` | UT3 受理与查询 | 模拟名额不足、终态仅能消费一次、反向并发读取、重复读取和单项取消。核对每项只交接一次 |
-| `hixl_transport_test.cpp` | UT4 退出与故障 | 注入绑定中途失败、回滚失败和 DMA 未停止。验证保留危险范围引用，无分配器内存释放调用 |
+| `tests/ut/transfer_engine/hixl_options_test.cpp` | UT1 绑定和容量 | 参数化设备数、重复编号、乱序列表和容量。校验失败不调整容量或改选设备 |
+| `tests/ut/transfer_engine/hixl_transfer_executor_test.cpp` | UT2 引擎和连接 | 模拟同实例代次 7 到 8、相同地址的实例重启。核验刷新期间无旧访问被提前断开 |
+| `tests/ut/transfer_engine/hixl_transport_test.cpp` | UT3 受理与查询 | 模拟名额不足、终态仅能消费一次、反向并发读取、重复读取和单项取消。核对每项只交接一次 |
+| `tests/ut/transfer_engine/hixl_transport_test.cpp` | UT4 退出与故障 | 注入绑定中途失败、回滚失败和 DMA 未停止。验证保留危险范围引用，无分配器内存释放调用 |
 
 ### 8.2 集成与系统测试（IT / ST）
 

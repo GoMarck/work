@@ -109,15 +109,18 @@ classDiagram
 
 ### 4.2 开发视图
 
+公开接口见 [`storage_allocator.h`](../api/include/datasystem/storage_allocator.h)。分配器和 TE 共享 [`resource_desc.h`](../api/include/datasystem/resource_desc.h) 中的资源定义，命名空间为 `datasystem::v2`。
+
 `allocator/` 与 `transfer_engine/`、`plugin/` 同级。StorageAllocator 的创建入口通过共用加载框架选择实现。文件和命名空间实现共享位置表示，各自维护介质约束。分配器与执行存储 I/O 的 Transport 分别加载。例如管理本地目录不要求加载 NVMe 专用传输库。以下为分配器内部的建议布局。
 
 ```text
-allocator/
-├── include/        StorageAllocator 及其 Allocation、StorageDesc、Location 与 SpaceInfo
-├── storage/        工厂、实例编号、条目映射与空间记录
-│   ├── local/      目录管理、文件编号和文件内区间
-│   └── nvme/       命名空间身份、受管窗口和块对齐
-└── tests/          多盘分配、并发回收、位置编码与重启恢复
+yuanrong-datasystem/
+├── include/datasystem/       storage_allocator.h、resource_desc.h
+├── tests/ut/allocator/       多盘分配、并发回收、位置编码与重启恢复
+└── allocator/
+    └── storage/        工厂、实例编号、条目映射与空间记录
+        ├── local/      目录管理、文件编号和文件内区间
+        └── nvme/       命名空间身份、受管窗口和块对齐
 ```
 
 #### 按类型装配存储分配器

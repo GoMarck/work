@@ -148,10 +148,12 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`control_plane.h`](../api/transfer_engine/control_plane/control_plane.h)。
+
 | 位置 | 内容与依赖 |
 | --- | --- |
-| `control_plane/` | 控制入口、P2P 服务与客户端、宿主回调适配、调用计时与停止。编入 `libtransfer_engine.so` |
-| `core/` | TE 编排启停。`SegmentManager` 持有授权状态与快照，负责发布和语义校验 |
+| `transfer_engine/control_plane/` | 控制入口、P2P 服务与客户端、宿主回调适配、调用计时与停止。编入 `libtransfer_engine.so` |
+| `transfer_engine/core/` | TE 编排启停。`SegmentManager` 持有授权状态与快照，负责发布和语义校验 |
 | `include/datasystem/` | 复用 TE 公开声明中的 `Config`、`SegmentDescProvider` 和 `Status`。控制调用状态保留在库内 |
 | SDK / Worker 适配代码 | 实现认证会话与 `peer` 的映射。TE 不引入宿主 RPC 类型 |
 
@@ -376,7 +378,7 @@ public:
 
 ### 5.1 调用接口
 
-应用直接使用 [TE 的 C++ 接口](详细设计.md#transferengine-公开声明)。公开的 `SegmentDescProvider` 来自 `datasystem::transfer`，输入是未经改写的 `peer` 和剩余微秒数，最后一个参数接收完整编码。
+应用直接使用 [TE 的 C++ 接口](详细设计.md#transferengine-公开声明)。公开的 `SegmentDescProvider` 来自 `datasystem::v2`，输入是未经改写的 `peer` 和剩余微秒数，最后一个参数接收完整编码。
 
 ```cpp
 /// @param[in,out] te Engine constructed in EMBEDDED mode, not yet initialized.
@@ -495,10 +497,10 @@ Status OpenAndRead(TransferEngine &te, const std::string &peer,
 
 | 建议文件 | 输入或故障注入 | 覆盖点与断言 |
 | --- | --- | --- |
-| `control_start_test.cpp` | P2P 配置回调、嵌入缺回调、重复设置回调、绑定失败 | 冲突时报错，合法设置取最后一次。失败无监听泄漏 |
-| `control_fetch_test.cpp` | 排队消耗全部预算、旧连接失效、明确拒绝、宿主返回错误并填写输出 | 余量不足不进入回调。失效连接最多重试一次，其他失败不重试或交付输出 |
-| `control_call_test.cpp` | 回调完成和超时、关闭同时发生 | 每轮只有一个终态。等待者退出后回调仍可安全返回，不修改旧调用方内存 |
-| `segment_codec_test.cpp` | 重复键、未知格式、未知可选字段、整数精度丢失、越界、错误权限、空后端属性 | 必需语义无效时无部分发布。未知可选字段可跳过，空值与缺失分开 |
+| `tests/ut/transfer_engine/control_start_test.cpp` | P2P 配置回调、嵌入缺回调、重复设置回调、绑定失败 | 冲突时报错，合法设置取最后一次。失败无监听泄漏 |
+| `tests/ut/transfer_engine/control_fetch_test.cpp` | 排队消耗全部预算、旧连接失效、明确拒绝、宿主返回错误并填写输出 | 余量不足不进入回调。失效连接最多重试一次，其他失败不重试或交付输出 |
+| `tests/ut/transfer_engine/control_call_test.cpp` | 回调完成和超时、关闭同时发生 | 每轮只有一个终态。等待者退出后回调仍可安全返回，不修改旧调用方内存 |
+| `tests/ut/transfer_engine/segment_codec_test.cpp` | 重复键、未知格式、未知可选字段、整数精度丢失、越界、错误权限、空后端属性 | 必需语义无效时无部分发布。未知可选字段可跳过，空值与缺失分开 |
 
 ### 8.2 集成与系统测试（IT / ST）
 

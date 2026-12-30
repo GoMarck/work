@@ -112,6 +112,8 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`ub_transport.h`](../api/transfer_engine/transport/ub/ub_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
+
 ```text
 transfer_engine/transport/ub/
 ├── ub_transport.h      UBTransport 与私有执行记录
@@ -478,9 +480,9 @@ SDK 和 Worker 适配层传递现有 UB 配置的有效值。UB Transport 保留
 
 | 目标 | 触发条件 | 断言 |
 | --- | --- | --- |
-| `ub_transport_test.cpp` | 稀疏下标和多次追加，重复读取终态 | 每个受理下标一个终态，拒绝项无设备访问 |
-| `urma_send_lane_test.cpp` | 交错 `Seal`、`CompleteWr` 和超时归还 | 覆盖 `NONE`、`RELEASE`、`RETIRE`，同一租约只结算一次 |
-| `urma_completion_test.cpp` | 聚合链部分成功、错误尾部和生命周期事件 | 只撤销确定未投递部分，原生状态无法确认时引用仍有效 |
+| `tests/ut/transfer_engine/ub_transport_test.cpp` | 稀疏下标和多次追加，重复读取终态 | 每个受理下标一个终态，拒绝项无设备访问 |
+| `tests/ut/transfer_engine/urma_send_lane_test.cpp` | 交错 `Seal`、`CompleteWr` 和超时归还 | 覆盖 `NONE`、`RELEASE`、`RETIRE`，同一租约只结算一次 |
+| `tests/ut/transfer_engine/urma_completion_test.cpp` | 聚合链部分成功、错误尾部和生命周期事件 | 只撤销确定未投递部分，原生状态无法确认时引用仍有效 |
 
 ### 8.2 集成与系统测试（IT / ST）
 

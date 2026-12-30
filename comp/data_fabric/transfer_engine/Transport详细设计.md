@@ -132,11 +132,17 @@ classDiagram
 
 ### 4.2 开发视图
 
+模块声明见 [`transport.h`](../api/transfer_engine/transport/transport.h)。后端接口留在子工程源码中。单元测试统一放在主仓 `tests/ut/transfer_engine/`。
+
 ```text
 transfer_engine/
-├── include/          源码内后端接口、描述与完成类型
 ├── core/             实例装配与受保护访问器的公共实现
-└── transport/        hixl/、shm/、tcp/、ub/ 等独立实现
+└── transport/
+    ├── transport.h   内部后端接口、描述、完成类型与工厂
+    ├── hixl/
+    ├── shm/
+    ├── tcp/
+    └── ub/
 ```
 
 每个实现以自己的源文件和导出声明构建。扩展头文件随源码使用，独立应用只需安装面向用户的头文件。见[插件定义与导出](../plugin/详细设计.md#开发者扩展接口)和[依赖与链接边界](详细设计.md#91-基础依赖与链接边界)。
@@ -276,12 +282,14 @@ TE [选择实现并加载插件](详细设计.md#传输后端的选择与启动)
 
 [装配](#装配与进度) · [后端批次](#后端批次的创建与回收) · [请求访问](#资源描述位置和有效期) · [选路](#query-只读判断候选区间) · [注册](#内存和文件注册) · [提交](#submit-逐项接管) · [状态查询](#gettransferstatus-读取终态) · [退出](#取消注销与停机)
 
-后端声明位于 `datasystem::transfer::backend`。`BatchID`、`RequestID`、`Request` 和 `Permission` 取自 [TE 公开声明](详细设计.md#transferengine-公开声明)。后端使用 `datasystem::Status`，接口不暴露厂商类型。插件构建和导出见[插件契约](../plugin/详细设计.md#5-对外接口)。
+后端声明位于 `datasystem::v2`。`BatchID`、`RequestID`、`Request` 和 `Permission` 取自 [TE 公开声明](详细设计.md#transferengine-公开声明)。后端使用 `datasystem::Status`，接口不暴露厂商类型。插件构建和导出见[插件契约](../plugin/详细设计.md#5-对外接口)。
 
 <details>
 <summary>Transport 的 C++17 声明、默认实现及受保护的访问器</summary>
 
 ```cpp
+#pragma once
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -294,7 +302,10 @@ TE [选择实现并加载插件](详细设计.md#传输后端的选择与启动)
 #include <variant>
 #include <vector>
 
-namespace datasystem::transfer::backend {
+#include <datasystem/transfer_engine.h>
+#include "plugin/loader.h"
+
+namespace datasystem::v2 {
 
 using Bytes = std::vector<std::byte>;
 enum class MemberID : uint32_t {};
@@ -463,14 +474,18 @@ protected:
     }
 
 private:
-    friend class ::datasystem::transfer::TransferEngine;
+    friend class ::datasystem::v2::TransferEngine;
     // One dense index per engine-owned instance. Data lives only in the execution record.
     size_t slot_ = static_cast<size_t>(-1);
     void Install(const BatchID &, std::shared_ptr<void>);
     void *Lookup(const BatchID &) const;
 };
 
-}  // namespace datasystem::transfer::backend
+struct TransportFactory : plugin::Factory<Transport, const std::string &> {
+    static constexpr auto id = "datasystem.transport/1";
+};
+
+} // namespace datasystem::v2
 ```
 
 </details>
@@ -887,7 +902,7 @@ TE 持有描述和实际访问引用，后端在派发前确认连接覆盖当�
 <summary>MapPeerMemory 的 C++17 实现</summary>
 
 ```cpp
-namespace datasystem::transfer::backend {
+namespace datasystem::v2 {
 /// @param[in] req Validated request with absolute addresses.
 /// @param[in] source Registered local range.
 /// @param[in] target Borrowed target descriptor.
@@ -933,7 +948,7 @@ Status MapPeerMemory(const Request &req, const BufferDesc &source,
     remoteAddr = req.targetOffset;
     return Status::OK();
 }
-} // namespace datasystem::transfer::backend
+} // namespace datasystem::v2
 ```
 
 </details>

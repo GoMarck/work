@@ -108,14 +108,18 @@ classDiagram
 
 ### 4.2 开发视图
 
+公开接口见 [`buffer_allocator.h`](../api/include/datasystem/buffer_allocator.h)。分配器和 TE 共享 [`resource_desc.h`](../api/include/datasystem/resource_desc.h) 中的资源定义，命名空间为 `datasystem::v2`。
+
 `allocator/` 与 `transfer_engine/`、`plugin/` 同级。公共头文件直接安装到 `include/datasystem/`。主库提供工厂入口，共用加载框架按类型装配实现。原生运行时依赖留在相应插件中。
 
 ```text
-allocator/
-├── buffer/        工厂入口、参数校验与布局管理
-│   ├── native/    SHM、FabricMemory 和设备内存的获取与释放
-│   └── arena/     jemalloc 回调、选块、分配与归还
-└── tests/         布局、空间复用、失败回滚与登记联调
+yuanrong-datasystem/
+├── include/datasystem/       buffer_allocator.h、resource_desc.h
+├── tests/ut/allocator/       布局、空间复用、失败回滚与登记联调
+└── allocator/
+    └── buffer/        工厂入口、参数校验与布局管理
+        ├── native/    SHM、FabricMemory 和设备内存的获取与释放
+        └── arena/     jemalloc 回调、选块、分配与归还
 ```
 
 #### 按类型装配内存分配器
@@ -289,7 +293,7 @@ flowchart TB
 
 `MemoryDesc` 是分配器与 TE 共用的公开值类型。`Describe()` 按值返回所有就绪大块的快照。宿主可直接调用 `te.RegisterMemory(memory.Describe())`，也可在登记前遍历 `blocks` 初始化对应内存。读取描述不触发原生内存分配、设备探测或后端注册。
 
-以下 C++17 类型定义放在双方共用的头文件中，位于 `datasystem::transfer` 命名空间。
+以下 C++17 类型定义放在双方共用的头文件中，位于 `datasystem::v2` 命名空间。
 
 ```cpp
 struct MemoryDesc {
