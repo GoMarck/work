@@ -4,7 +4,7 @@
 | --- | --- |
 | 创建 / 修改 | 2026-12-15 / 2026-12-30 |
 | 阶段 | 单租户固定容量建池、jemalloc 分配与归还、多设备登记与复用 |
-| 前置 | [Allocator 概要设计](概要设计.md#21-设计目标与问题映射) · [TE 登记与段访问](../transfer_engine/详细设计.md#内存登记与段访问) |
+| 前置 | [Allocator 概要设计](概要设计.md#21-设计目标与问题映射) · [TE 登记与段访问](../transfer_engine/SegmentManager详细设计.md#内存登记与段访问) |
 
 ## 1. 需求背景与目标
 
@@ -192,7 +192,7 @@ sequenceDiagram
     Note over W,T: 新 TE 初始化后按原快照和权限重新登记
 ```
 
-Worker 配置 16 个设备、总容量 256 GiB 时，分配器准备 16 个独立的 16 GiB 大块。下表给出默认仅向原分配设备注册时其中三块的使用方式。显式启用全量注册后，分配器仍交付相同的 16 块，HIXL Transport 负责[每块与全部引擎的绑定](../transfer_engine/详细设计.md#hccsfabricmem-的分块与引擎绑定)。
+Worker 配置 16 个设备、总容量 256 GiB 时，分配器准备 16 个独立的 16 GiB 大块。下表给出默认仅向原分配设备注册时其中三块的使用方式。显式启用全量注册后，分配器仍交付相同的 16 块，HIXL Transport 负责[每块与全部引擎的绑定](../transfer_engine/HIXL详细设计.md#hccsfabricmem-的分块与引擎绑定)。
 
 | 分配设备 | 原生内存 | HIXL 注册 | 池内对象示例 |
 | --- | --- | --- | --- |
@@ -202,10 +202,10 @@ Worker 配置 16 个设备、总容量 256 GiB 时，分配器准备 16 个独�
 
 **登记。** 宿主调用一次 `te.RegisterMemory(allocator.Describe())`。TE 直接使用大块的类型、分配设备和已知映射信息，按需通过 `Platform` 获取主机 NUMA 分布等缺失信息。Transport 在注册时确认自身访问条件。每块至少有一个后端就绪才能发布。可选后端明确不支持时仅排除该路径。实际探测或原生注册出错时，TE 回滚本批新增登记并返回原错误。宿主只检查整批登记结果。
 
-- [SHM Transport](../transfer_engine/详细设计.md#shm-建链与一次拷贝) 核验目标共享对象、完整映射、连续偏移和权限。首次选中该路径时由两端后端完成 FD 传递和映射，宿主无需处理建链。发起方可直接使用未登记的普通 DDR。
+- [SHM Transport](../transfer_engine/SHM详细设计.md#shm-建链与一次拷贝) 核验目标共享对象、完整映射、连续偏移和权限。首次选中该路径时由两端后端完成 FD 传递和映射，宿主无需处理建链。发起方可直接使用未登记的普通 DDR。
 - `HccsFabricMem` 模式下，HIXL Transport 默认按分配器给出的原始逻辑设备注册。显式全量模式按配置绑定全部引擎。任何规定的绑定失败均使该批失败。TE 不从当前设备或 NUMA 节点推断归属。
 
-**重建 TE。** Worker 保持分配器、大块、缓存对象和必要的运行时环境有效。按[登记与回收](#登记与回收)解除旧登记。新 TE 初始化后，Worker 用原快照和原权限重新登记。[HIXL Transport](../transfer_engine/详细设计.md#引擎与内存的归属) 在自己的引擎上取得新句柄。Worker 发布新实例的段描述，访问方重新打开段后恢复访问。
+**重建 TE。** Worker 保持分配器、大块、缓存对象和必要的运行时环境有效。按[登记与回收](#登记与回收)解除旧登记。新 TE 初始化后，Worker 用原快照和原权限重新登记。[HIXL Transport](../transfer_engine/HIXL详细设计.md#引擎与内存的归属) 在自己的引擎上取得新句柄。Worker 发布新实例的段描述。若访问方仍持有同一 `peer` 的有效引用，按[段刷新规则](../transfer_engine/SegmentManager详细设计.md#段引用的关闭与刷新)保留句柄，重新核验实例和授权，弃用旧连接与凭据。访问方 TE 重建、`peer` 改变或旧引用已关闭时才需重新打开段。
 
 **对象分配。** Worker 调用 `Allocate` 取得对象地址。TE 按地址找到覆盖请求的登记，HIXL 复用对应引擎和句柄。TE 和 Transport 均不读取 arena 编号或分配器内部状态。
 
@@ -213,7 +213,7 @@ Worker 配置 16 个设备、总容量 256 GiB 时，分配器准备 16 个独�
 
 #### 调用方复用已登记的收发区
 
-独立应用或 SDK 可以在初始化时创建 `BufferAllocator`，调用 `te.RegisterMemory(allocator.Describe())` 登记底层大块，随后按请求申请区间。写入时由调用方按需拷入数据并提交该区间的首地址。读取时由调用方在传输成功后取用或拷出数据。确认相关访问和业务使用都已结束，才可归还区间。销毁底层大块前须先注销登记。详见[发起方缓冲的登记要求](../transfer_engine/详细设计.md#发起方缓冲的登记要求)。
+独立应用或 SDK 可以在初始化时创建 `BufferAllocator`，调用 `te.RegisterMemory(allocator.Describe())` 登记底层大块，随后按请求申请区间。写入时由调用方按需拷入数据并提交该区间的首地址。读取时由调用方在传输成功后取用或拷出数据。确认相关访问和业务使用都已结束，才可归还区间。销毁底层大块前须先注销登记。详见[发起方缓冲的登记要求](../transfer_engine/SegmentManager详细设计.md#发起方缓冲的登记要求)。
 
 #### 分配与归还
 
@@ -257,7 +257,7 @@ flowchart TD
 
 对于框架已有的 DDR 或 HBM，应用用 `std::vector<std::pair<void *, size_t>>` 收集各范围的首地址和字节数，调用 `te.RegisterMemory(ranges)`。注销时传入同一批范围。
 
-两种登记方式均可省略第二个参数 `mode`，默认允许对端读写。宿主可传入 `Permission::RDONLY` 或 `Permission::WRONLY` 限定方向。同一批次共用一个模式。TE 将 `mode` 原样传给 `RegisterBuffer`，作为对端权限上限。该上限不改变本地访问能力，也不写入 `MemoryDesc`。TE 在[打开段时](../transfer_engine/详细设计.md#发布与授权)确认对端的实际权限。[TE 登记流程](../transfer_engine/详细设计.md#登记和注销已有内存)与 [HIXL 接入](../transfer_engine/详细设计.md#hixl)分别定义通用登记和后端注册条件。
+两种登记方式均可省略第二个参数 `mode`，默认允许对端读写。宿主可传入 `Permission::RDONLY` 或 `Permission::WRONLY` 限定方向。同一批次共用一个模式。TE 将 `mode` 原样传给 `RegisterBuffer`，作为对端权限上限。该上限不改变本地访问能力，也不写入 `MemoryDesc`。TE 在[打开段时](../transfer_engine/SegmentManager详细设计.md#发布与授权)确认对端的实际权限。[TE 登记流程](../transfer_engine/SegmentManager详细设计.md#登记和注销已有内存)与 [HIXL 接入](../transfer_engine/HIXL详细设计.md)分别定义通用登记和后端注册条件。
 
 | 操作 | 宿主须确认的条件 | 结果 |
 | --- | --- | --- |

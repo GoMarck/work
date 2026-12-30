@@ -4,7 +4,7 @@
 
 评审组件边界时，先看[源码与依赖](概要设计.md#组件目录与依赖方向)和[发布范围](概要设计.md#83-发布和兼容策略)，再看[插件发现与加载](plugin/详细设计.md)和[实例初始化](transfer_engine/详细设计.md#52-部署与初始化参数)。[评审清单](待讨论问题.md)按组件、调用链、内部模块、第三方依赖、构建与交付组织。
 
-四篇组件详细设计共用[八章模板](详细设计模板.md)。第 3 章说明调用方看到的行为，第 4 章解释内部协作，第 5 章集中列出接口，第 8 章按场景验证结果。
+各篇详细设计共用[八章模板](详细设计模板.md)。第 3 章说明调用方看到的行为，第 4 章解释内部协作，第 5 章集中列出接口，第 8 章按场景验证结果。
 
 ## TransferEngine
 
@@ -14,13 +14,17 @@
 
 [详细设计](transfer_engine/详细设计.md)按接入任务查阅。评审实现时，先看[典型用例](transfer_engine/详细设计.md#3-典型使用场景usecase)，再对照[类图](transfer_engine/详细设计.md#41-类图)、[关键交互](transfer_engine/详细设计.md#43-关键交互)和[测试方案](transfer_engine/详细设计.md#8-测试方案)。
 
+**分模块阅读**　[总篇与阅读顺序](transfer_engine/详细设计.md#阅读导航) → [SegmentManager](transfer_engine/SegmentManager详细设计.md) · [ControlPlane](transfer_engine/ControlPlane详细设计.md) · [Platform](transfer_engine/Platform详细设计.md) · [TransferExecutor](transfer_engine/TransferExecutor详细设计.md) · [Transport](transfer_engine/Transport详细设计.md)。
+
+**按协议阅读**　[HIXL](transfer_engine/HIXL详细设计.md) · [SHM](transfer_engine/SHM详细设计.md) · [TCP](transfer_engine/TCP详细设计.md) · [UB](transfer_engine/UB详细设计.md)。每篇第 2.2 节标出模块位置，第 4 章说明内部协作，第 6 章集中说明性能和故障处理。
+
 | 任务 | 推荐章节 |
 | --- | --- |
-| 调用 TE | [C++ 声明](transfer_engine/详细设计.md#transferengine-公开声明) · [Python 绑定](transfer_engine/详细设计.md#python-绑定) · [完成与故障处理](transfer_engine/详细设计.md#完成与故障处理) |
-| 访问另一个 TE 的资源 | [Segment 的发布与访问](transfer_engine/详细设计.md#segment-的发布与访问) · [控制通道与描述交换](transfer_engine/详细设计.md#控制通道与描述交换) · [段引用的关闭与刷新](transfer_engine/详细设计.md#段引用的关闭与刷新) |
+| 调用 TE | [C++ 声明](transfer_engine/详细设计.md#transferengine-公开声明) · [Python 绑定](transfer_engine/详细设计.md#python-绑定) · [完成与故障处理](transfer_engine/TransferExecutor详细设计.md#完成与故障处理) |
+| 访问另一个 TE 的资源 | [Segment 的发布与访问](transfer_engine/SegmentManager详细设计.md#segment-的发布与访问) · [控制通道与描述交换](transfer_engine/ControlPlane详细设计.md#控制通道与描述交换) · [段引用的关闭与刷新](transfer_engine/SegmentManager详细设计.md#段引用的关闭与刷新) |
 | 构建与交付 | [安装目录和头文件](transfer_engine/详细设计.md#公开头文件与安装布局) · [独立与集成构建](transfer_engine/详细设计.md#构建选项与依赖) · [插件构建顺序](plugin/详细设计.md#uc1-从导出声明到内置索引) · [日志接入](transfer_engine/详细设计.md#追踪与日志) |
-| 集成 SDK 和 Worker | [分配器协作](transfer_engine/概要设计.md#与内存和-ssd-分配器协作) · [内存登记与段访问](transfer_engine/详细设计.md#内存登记与段访问) · [Set 和 Get 接入示例](transfer_engine/详细设计.md#sdk-与-worker-接入示例) |
-| 适配新通道 | [Transport 契约](transfer_engine/详细设计.md#54-transport-接口契约) · [SSD](transfer_engine/详细设计.md#ssd-与块设备) · [UB](transfer_engine/详细设计.md#ub-与-urma) · [HIXL](transfer_engine/详细设计.md#hixl) |
+| 集成 SDK 和 Worker | [分配器协作](transfer_engine/概要设计.md#与内存和-ssd-分配器协作) · [内存登记与段访问](transfer_engine/SegmentManager详细设计.md#内存登记与段访问) · [Set 和 Get 接入示例](transfer_engine/详细设计.md#sdk-与-worker-接入示例) |
+| 适配新通道 | [Transport 契约](transfer_engine/Transport详细设计.md#54-transport-接口契约) · [HIXL](transfer_engine/HIXL详细设计.md) · [SHM](transfer_engine/SHM详细设计.md) · [TCP](transfer_engine/TCP详细设计.md) · [UB](transfer_engine/UB详细设计.md) · [存储预留接口](transfer_engine/Transport详细设计.md#ssd-与块设备) |
 
 ## Allocator
 
