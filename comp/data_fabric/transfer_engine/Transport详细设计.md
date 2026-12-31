@@ -1,30 +1,40 @@
 # Transport 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
-| 阶段 | 内存传输契约与后端联调，存储保留接口 |
-| 前置 | [TransferEngine 总篇](详细设计.md) · [执行器](TransferExecutor详细设计.md) |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-30，补充后端接入流程、接口定义与契约测试 |
+| 阶段 | P0 主机传输与模拟后端，设备后端分项联调，实际存储路径单独验收 |
+| 前置 | [TransferEngine 总体设计](详细设计.md) · [段管理](SegmentManager详细设计.md) · [传输执行](TransferExecutor详细设计.md) · [插件机制](../plugin/详细设计.md) |
 
 ## 1. 需求背景与目标
 
-不同后端可以同步拷贝、向设备提交命令，或在事件循环中收发数据。执行器需要在调用线程内知道哪些下标已被接管，在稍后的进度处理中知道哪些范围已不再被访问。`Transport` 将这两个时刻分开，统一交接协议，保留每个后端的分片、并发和资源复用方式。
+yuanrong-datasystem 的 SDK 读写、Worker 间取数和副本迁移分别处理协议选择、资源登记、建链和完成确认。新增一种协议需要修改多个业务入口。即使将协议选择集中到 TransferEngine（TE），执行器仍需判断共享内存拷贝、设备异步投递和网络收发何时完成，才能安全解除对读写区间的引用。
 
-| 序号 | 继承的设计目标 | 验收条件 | 阶段 |
+`Transport` 将协议差异封装在独立后端中。执行器通过 `Query` 判断操作能否执行，通过 `Submit` 确认后端已受理哪些请求，通过 `GetTransferStatus` 确认数据访问已结束。后端决定如何建立连接、拆分或合并原生任务，并为每项已受理请求提供可重复读取的终态。
+
+下表沿用 [TE 设计目标](详细设计.md#13-设计目标与验收条件)的编号。
+
+| 序号 | 目标 | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
-| 1 | 上层无需选择协议 | 同一请求可交给不同合法后端，业务只观察受理和完成结果 | P0 |
-| 2 | 复用同一实现 | 多入口共享契约，独立实例不能串用任务或凭据 | P0 起 |
-| 4 | 可独立扩展 | 新后端按工厂导出，未选择时主库无需其运行环境 | 后端联调 |
+| 1 | 业务无需选择协议 | 相同的 `READ` 或 `WRITE` 在满足条件的后端上得到一致的数据和权限检查结果。仅选中的后端在受理后按需建链 | P0 起 |
+| 2 | 多个业务入口复用同一协议实现 | SDK 和 Worker 使用同一插件。每个实例独立管理登记、批次和连接，关闭任一实例不影响其他实例的在途操作 | P0 起 |
+| 3 | 统一内存和存储的读写契约 | 模拟文件或块设备与内存使用相同的提交和结果查询接口，非零偏移的读写只影响指定区间 | P0 模拟验证，实际存储单独验收 |
+| 4 | 降低新增协议的接入成本 | 新增 UB 插件后，业务请求、执行器的提交与完成流程保持不变。未选择 UB 时主库无需加载 URMA | 后端联调 |
 
 ## 2. 需求边界
 
+`Transport` 是 TE 面向协议开发者的扩展接口。每个启用的后端实例归属一个 TE，可服务多个本地范围和对端。
+
 ### 2.1 关键概念
 
-| 概念 | 交付物与持有期 |
+| 概念 | 定义 |
 | --- | --- |
-| 对接实例 | 每个 TE 独立创建所选插件实例。一个实例可服务多个本地范围和对端 |
-| 受理决定 | `Submit` 按本次输入序列填充 `accepted`。只有 `K_OK` 的下标由该实例继续推进 |
-| 完成快照 | `GetTransferStatus` 成功且有值时返回稳定的 `Completion`，可重读至配对的 `FreeBatch` |
+| 登记 | 后端为一个本地资源范围准备访问条件，按授权上限导出可交换的属性。空间分配和回收由资源持有方管理 |
+| 批次与请求 | TE 创建 `BatchID`。`RequestID` 为请求在原批次中的零起始下标，多次分派保持不变 |
+| 后端批次 | 某一 `Transport` 实例处理该 `BatchID` 时使用的私有记录。TE 管理其创建与回收，应用无需操作 |
+| 受理 | `Submit` 为每个传入下标返回受理决定。返回 `K_OK` 的项由该后端负责执行并交付终态 |
+| 终态 | 后端不再访问该项的两端区间，`Completion` 记录执行结果及对目的端的影响。快照在 `FreeBatch` 前可重复读取 |
 
 ### 2.2 本模块职责
 
@@ -51,22 +61,22 @@ flowchart TB
     class T focus
 ```
 
-深色标出 **Transport**。实线表示调用或实现关系，虚线表示通过 Plugin 加载实现。四个后端分别实现 Transport。
+深色节点标识 `Transport` 在 TE 中的位置。实线表示调用或实现关系，虚线表示插件加载关系。
 
-| 位置 | 责任 |
+| 执行位置 | 后端职责 |
 | --- | --- |
-| 提供方 | 核验本地权限，准备并导出允许交付的原生访问材料。需要对端处理时，按本地记录约束访问 |
-| 发起方 | 只判断本后端的可行性，接管后建链、按需导入、分片和执行，汇总原生完成与目的端可见性 |
-| 两端 | 独立维护并发、设备上下文、容量、撤权和排空。各实例对自己的原生状态负责 |
+| 资源提供方 | 核验本地访问能力，按权限上限准备登记和导出属性。协议需要提供方参与时，依据本地登记限制访问 |
+| 传输发起方 | 判断整项请求是否可执行，受理后按需建链、导入资源、投递任务，核对目的端可见性并交付终态 |
+| 双方各自的实例 | 管理设备上下文、连接、任务容量和并发访问，在撤权与退出时完成本实例的清理 |
 
 ### 2.3 协作方职责
 
-| 协作方 | 接口方向与约束 |
-| --- | --- |
-| 上游 [TransferEngine](详细设计.md#初始化与就绪) | 选择、创建、启动、排空并销毁本实例。加载器不介入请求 |
-| 上游 [SegmentManager](SegmentManager详细设计.md) | 提供稳定描述和权限上限，组织整批登记与回滚 |
-| 上游 [TransferExecutor](TransferExecutor详细设计.md) | 解析请求和持有访问引用，负责选路、分组、进度、取消和最终结算 |
-| 下游协议实现 | 使用各自原生 API，对齐下表职责。无跨后端私有调用 |
+| 事项 | 责任方 | 与 Transport 的协作 |
+| --- | --- | --- |
+| 插件选择与生命周期 | [TransferEngine](详细设计.md#初始化与就绪) | 通过 [Plugin](../plugin/详细设计.md) 取得工厂，创建、启动和关闭后端实例 |
+| 资源登记与权限 | [SegmentManager](SegmentManager详细设计.md) | 提供稳定描述和对端权限上限，组织整批登记、回滚、描述交换与撤权 |
+| 请求执行与结算 | [TransferExecutor](TransferExecutor详细设计.md) | 解析和持有登记引用，选路、分组、查询进度、发起取消并归并结果 |
+| 业务空间与对象生命周期 | 宿主与 [Allocator](../allocator/概要设计.md) | 宿主持有业务引用，确认访问结束后决定何时归还空间。后端只释放执行资源与原生登记 |
 
 | 后端篇 | 原生访问与重点 | 热路径 |
 | --- | --- | --- |
@@ -77,215 +87,108 @@ flowchart TB
 
 ## 3. 典型使用场景（UseCase）
 
-### 3.1 后端接管一个稀疏子集
+以 SDK 使用 UB 将一段 DDR 数据写入 Worker 已分配的 DDR 为例。开发者接入插件后，SDK 与 Worker 各自启动 TE、登记内存。SDK 打开 Worker 的段并提交 `WRITE`。写入成功后，SDK 按业务协议通知 Worker。以下按接入、登记和传输顺序说明各调用方可观察的行为。
+
+### 3.1 接入并启用 UB 后端
 
 ```mermaid
 flowchart LR
-    S["SegmentManager"] -->|登记一块主机内存| T["选中的 Transport"]
-    X["TransferExecutor"] -->|同批原下标 0、2、4| T
-    T -->|三项受理决定，两项最终结果| X
+    S["SDK 的 TE"] -->|启动与退出| A["SDK 侧 Transport"]
+    D["后端开发者"] -->|实现与导出| T["UB 插件"]
+    T -->|创建| A
+    T -->|创建| B["Worker 侧 Transport"]
+    W["Worker 的 TE"] -->|启动与退出| B
 ```
 
-| 操作 | 前提 | 成功与失败 |
+| 操作 | 调用方行为 | 可观察结果 |
 | --- | --- | --- |
-| 登记本地范围 | 该实例已启动 | 复用本地登记，输出允许发布的属性。失败时由 TE 撤销本批新增状态 |
-| 提交下标 0、2、4 | 同一批已建批，三项均可执行 | 如果额度只够接管 0、4，`accepted[1]` 对应原下标 2，立即报告 `K_TRY_AGAIN` |
-| 查询和回收 | 已收到完整受理结果 | 只查询 0、4。任一查询调用失败都要保留相应引用，禁止提前释放 |
+| 实现插件 | 开发者实现 [4.1 的必选操作](#41-类图)，在 `ub_transport.cpp` 中以名称 `ub` 导出工厂，启用 `BUILD_UB` 构建插件 | 交付独立的 `libtransport_ub.so`。业务侧继续使用 `Request`、`TransferAsync` 和 `Wait` |
+| 启用插件 | SDK 与 Worker 的 TE 分别选中 `ub`、创建实例并调用 `Start` | 每个实例独立就绪。某个实例启动失败时，所属 TE 初始化失败并报告原始错误 |
+| 退出实例 | TE 停止新的派发，调用 `Drain`。在收齐结果、释放批次和注销登记后，后台调用 `Finalize` | `Drain` 非阻塞。`Transport::Finalize` 成功后可销毁该实例，其他实例继续服务 |
 
-### 3.2 用例总表
+### 3.2 登记两端内存并交换访问属性
+
+```mermaid
+flowchart LR
+    S["SDK 的 SegmentManager"] -->|登记发送区| A["SDK 侧 Transport"]
+    W["Worker 的 SegmentManager"] -->|登记接收区| B["Worker 侧 Transport"]
+    B -->|返回属性| W
+    S -->|打开段| W
+    W -->|授权描述| S
+```
+
+| 操作 | 调用方行为 | 可观察结果 |
+| --- | --- | --- |
+| 登记接收区 | Worker 对本地可读写的 DDR 调用 `RegisterBuffer(buffer, Permission::WRONLY, &attrs)` | 本地访问能力不变，提供给 SDK 的凭据最多允许写入 |
+| 登记发送区 | SDK 对自己的发送区调用 `RegisterBuffer`，仅本地使用时省略 `attrs` | 取得可复用的本地登记。准备中的记录由段管理模块继续推进，失败时回滚本批新增状态 |
+| 打开远端段 | SDK 调用 `OpenSegment`，TE 经控制面取得 Worker 的授权描述并缓存 | SDK 可提交 `WRITE`，`READ` 因权限不足在投递前被拒绝。此阶段无数据建链、远端内存注册或原生段导入 |
+
+### 3.3 提交写请求并确认完成
+
+```mermaid
+flowchart LR
+    X["SDK 的 TransferExecutor"] -->|判断能力| T["选中的 Transport"]
+    X -->|建批与提交| T
+    T -->|受理结果| X
+    X -->|查询进度| T
+    T -->|完成快照| X
+    X -->|释放批次| T
+```
+
+| 操作 | 调用方行为 | 可观察结果 |
+| --- | --- | --- |
+| 判断并提交 | 执行器按已解析的地址和权限调用 `Query`，首次选中该实例时调用 `AllocateBatch`，随后调用 `Submit` | 受理成功后后端按需建链并执行写入。队列满时对应项直接返回 `K_TRY_AGAIN` |
+| 确认写入 | 执行器只对已受理项调用 `GetTransferStatus` | 查询成功但输出为空时继续保留引用。收到成功终态时，约定范围已对 Worker 可见，两端访问均已结束 |
+| 结算与回收 | 执行器保存结果，确认无后续提交、所有终态已交接且并发访问已退出后调用 `FreeBatch` | SDK 通过 `Wait` 读取 TE 保存的结果。用户持有 `BatchID` 的时长不影响后端批次回收 |
+
+### 3.4 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| UC1 | 段管理模块 | 登记并使用本地资源 | 1 | [内存和文件注册](#内存和文件注册) | IT1 |
-| UC2 | 执行器 | 部分受理、完成和追加 | 2 | [后端批次](#后端批次的创建与回收) | IT2 |
-| UC3 | 引擎 | 加载与退出 | 4 | [装配与进度](#装配与进度) | IT3 |
+| UC1 | 后端开发者、TE | 插件接入、实例启停 | 2、4 | [装配与进度](#装配与进度)、[取消、注销与停机](#取消注销与停机) | IT1 |
+| UC2 | SegmentManager | 登记与权限交换 | 1、2 | [内存和文件注册](#内存和文件注册) | IT2 |
+| UC3 | TransferExecutor | 提交、查询与回收 | 1、2、3 | [批次生命周期](#后端批次的创建与回收)、[逐项受理](#submit-逐项接管)、[终态判定](#gettransferstatus-读取终态) | IT3 |
 
 ## 4. 方案设计
 
 ### 4.1 类图
 
+`datasystem::v2::Transport` 的公开接口按 [`transport.h`](../api/transfer_engine/transport/transport.h) 中的声明顺序排列。`+` 表示 `public`。两个注册接口的 `attrs` 均为可选出参，默认值为 `nullptr`。派生类使用的受保护访问器见 [4.6 组件接口设计](#46-组件接口设计)。
+
 ```mermaid
 classDiagram
+    direction TB
     class Transport {
-        +RegisterBuffer(buffer, mode, attrs) Status
-        +Query(batchId, id) Status
-        +Submit(batchId, ids, accepted) Status
-        +GetTransferStatus(batchId, id, out) Status
-        +FreeBatch(batchId) void
+        +~Transport()
+        +Start() Status
+        +RegisterBuffer(const BufferDesc &buffer, Permission mode, Bytes *attrs) Status
+        +UnregisterBuffer(const BufferDesc &buffer) Status
+        +RegisterFile(const FileDesc &file, Bytes *attrs) Status
+        +UnregisterFile(const FileDesc &file) Status
+        +Query(const BatchID &batchId, RequestID id) Status const
+        +AllocateBatch(const BatchID &batchId, size_t requestCount) Status
+        +Submit(const BatchID &batchId, const std::vector~RequestID~ &ids, std::vector~Status~ &accepted) Status
+        +GetTransferStatus(const BatchID &batchId, RequestID id, std::optional~Completion~ &out) Status
+        +Cancel(const BatchID &batchId, RequestID id) Status
+        +FreeBatch(const BatchID &batchId) void noexcept
+        +Drain() Status
+        +Finalize() Status
     }
     Transport <|-- HixlTransport
     Transport <|-- SHMTransport
     Transport <|-- TCPTransport
     Transport <|-- UBTransport
-    Transport ..> BufferDesc : 借用
-    Transport ..> FileDesc : 按需支持
-    Transport ..> Completion : 交付
-    Transport ..> BatchID : 访问实例槽
-    Completion --> Effect
 ```
 
-| 类型 | 创建者与销毁条件 | 直接管理的内容 |
+| 实现要求 | 公开成员 | 基类行为 |
 | --- | --- | --- |
-| `Transport` 派生类 | 工厂创建，TE 在成功排空和退出后销毁 | 本实例的设备、连接、任务、队列和已发布的终态 |
-| `BufferDesc`、`FileDesc` | TE 持有并提供只读访问 | 一笔登记或获准的成员范围 |
-| `Completion` | 后端保存，TE 取得快照 | 一项原始请求的结果与目的端影响 |
-
-### 4.2 开发视图
-
-模块声明见 [`transport.h`](../api/transfer_engine/transport/transport.h)。后端接口留在子工程源码中。单元测试统一放在主仓 `tests/ut/transfer_engine/`。
-
-```text
-transfer_engine/
-├── core/             实例装配与受保护访问器的公共实现
-└── transport/
-    ├── transport.h   内部后端接口、描述、完成类型与工厂
-    ├── hixl/
-    ├── shm/
-    ├── tcp/
-    └── ub/
-```
-
-每个实现以自己的源文件和导出声明构建。扩展头文件随源码使用，独立应用只需安装面向用户的头文件。见[插件定义与导出](../plugin/详细设计.md#开发者扩展接口)和[依赖与链接边界](详细设计.md#91-基础依赖与链接边界)。
-
-### 4.3 关键交互
-
-#### UC1 本地登记和 UC2 逐项执行
-
-```mermaid
-sequenceDiagram
-    participant S as SegmentManager
-    participant X as TransferExecutor
-    participant T as Transport
-    participant D as 原生运行时
-    S->>T: RegisterBuffer(BufferDesc, mode, attrs)
-    T->>D: 准备本地登记
-    alt 登记可用
-        T-->>S: K_OK，交付可导出属性
-    else 正在准备
-        T-->>S: K_NOT_READY，沿用同一记录推进
-    else 准备失败
-        T-->>S: 保留原错误，由段管理模块协调回滚
-    end
-    Note over X,T: 下列流程以两端登记可用为前提
-    X->>T: Query(batchId, id)
-    T->>T: GetRequest，检查整项能力
-    T-->>X: K_OK
-    X->>T: 首次 AllocateBatch(batchId, requestCount)
-    X->>T: Submit(batchId, ids, accepted)
-    T-->>X: 未接管项即时报告，已接管项继续
-    T->>D: 异步建链、按需导入和投递
-    D-->>T: 设备或协议完成，核对可见性
-    T->>T: 先保存 Completion 再发布就绪状态
-    X->>T: GetTransferStatus(batchId, id, out)
-    T-->>X: 返回稳定终态，可反复读取
-    X->>T: 无后续提交、接管项均交接且并发使用结束后 FreeBatch
-```
-
-后端可以在 `Submit` 返回前完成极短的工作。它先建立任务关联，执行器在受理决定明确后才查询。`Query` 不建链、不取额度，也不能依赖批次私有槽。
-
-#### UC3 启动、并发查询和退出
-
-```mermaid
-sequenceDiagram
-    participant E as TransferEngine
-    participant X as TransferExecutor
-    participant T as Transport
-    participant S as SegmentManager
-    E->>T: Start
-    alt 启动失败
-        T->>T: 回滚本实例部分初始化
-        T-->>E: 返回原错误
-    else 已就绪并运行至退出
-        E->>T: Drain 停止新接管
-        loop 尚有在途或未交付结果
-            X->>T: GetTransferStatus
-            T-->>X: 查询结果或错误
-        end
-        X->>T: 等并发调用退出后配对 FreeBatch
-        E->>S: 撤权并注销剩余登记
-        S->>T: UnregisterBuffer 或 UnregisterFile
-        E->>T: 后台 Finalize 阻塞收尾
-        T-->>E: 成功可销毁，失败须隔离
-    end
-```
-
-### 4.4 模块依赖图
-
-```mermaid
-flowchart LR
-    L["插件工厂"] -->|创建| T["Transport 实例"]
-    S["SegmentManager"] -->|RegisterBuffer| T
-    X["TransferExecutor"] -->|接管与查询| T
-    T -->|调用自身实现| D["原生运行时或系统接口"]
-    T -->|GetRequest、GetDeadline| B["批次执行记录"]
-```
-
-### 4.5 关键数据结构
-
-本篇定义 **1 个基类、3 个结构体、4 个枚举**。`Bytes` 和 `DescRef` 是别名，`Request`、批次标识及权限枚举来自 TE。字段和英文参数说明集中在[后端完整声明](#54-transport-接口契约)。
-
-| 类型 | 定义与使用范围 |
-| --- | --- |
-| `Transport` | 通过实例的 `slot_` 访问批次私有记录。槽编号在装配时确定，对其他后端不可见 |
-| `BufferDesc` 与 `BufferDesc::Kind` | 起点、长度、`DRAM/HBM`、设备、权限、登记代次、NUMA 提示和后端属性 |
-| `FileDesc` 与 `FileDesc::Kind`、`MemberID` | 文件或块设备范围及成员身份。仅在相应存储能力启用时使用 |
-| `Completion` 与 `Completion::Effect` | `status` 是数据结果，`bytes` 是可确认字节，`effect` 区分 `UNCHANGED / PREFIX / UNKNOWN`。原生完成回调发布后保持不变 |
-
-[批次记录](TransferExecutor详细设计.md#通过-batchid-取得登记和结果)和原生句柄均为进程内状态。重建实例后重新登记和建链，不恢复旧设备句柄。
-
-### 4.6 组件接口设计
-
-同一份 [C++ 声明](#54-transport-接口契约)约束所有实现。[执行器固定批次记录](TransferExecutor详细设计.md#通过-batchid-取得登记和结果)，后端访问器可以按原下标取得已解析的登记。开发者在派生类中通过下列受保护的接口取得资料。
-
-| 调用 | 读取和修改对象 | 合法窗口 |
-| --- | --- | --- |
-| `GetRequest(batchId, id)` | 原始请求引用、可空的本地登记指针和目标描述引用 | 从 `Query` 起可用。未登记普通 DDR 的本地登记指针为空，`Request::source` 仍是载荷地址。未接管项不可留存引用 |
-| `GetDeadline(batchId, id)` | 本进程单调时钟截止点 | 建链和投递共用。原生接口要求相对时间时按当前时刻折算，不能把时钟值发送给对端解释 |
-| `SetBatchData<T>(batchId, data)` | 将私有状态安装到本实例的槽位 | 仅在本实例的 `AllocateBatch` 中安装一次。无需私有数据时可使用默认实现 |
-| `GetBatchData<T>(batchId)` | 借用已安装的同类型状态 | 建批成功后至 `FreeBatch` 清理期间。`Query` 可能早于建批，不能读取该槽 |
-
-## 5. 对外接口
-
-### 5.1 调用接口
-
-上游只有 TE 内部模块。开发者从 [Transport 基类声明](#54-transport-接口契约)实现所需的虚函数，在实现文件中[导出插件](../plugin/详细设计.md#开发者扩展接口)。下例沿用 UC2 的原下标，`accepted` 与当次传入的 `ids` 等长。
-
-| 调用次序 | 示例输入和输出 | 执行器动作 |
-| --- | --- | --- |
-| 1 | `Query(b, 0)`、`Query(b, 2)`、`Query(b, 4)` 可行。`AllocateBatch(b, 5)` 成功 | 5 是原请求总数，每个后端实例独立建批 |
-| 2 | `Submit(b, {0, 2, 4}, accepted)` 成功，逐项状态为 `K_OK, K_TRY_AGAIN, K_OK` | 结算下标 2 的队列拒绝，只推进 0、4 |
-| 3 | `GetTransferStatus(b, 4, out)` 成功且有值，0 仍无结果 | 接收 4 的执行结果，保留 0 的访问引用。查询成功和执行成功分别判断 |
-| 4 | 下标 0 已终结，无后续投递，相关并发访问均已退出 | `FreeBatch(b)` 恰好一次。用户仍可从 TE 的记录读取结果 |
-
-表中数字为 `RequestID` 的下标值。实际调用使用强类型标识。整次提交失败、追加提交及取消竞争见下方契约。
-
-### 5.2 部署与初始化参数
-
-TE [选择实现并加载插件](详细设计.md#传输后端的选择与启动)，工厂接收解析后的私有配置并创建实例。传输插件与主库使用匹配的 ABI。设备运行库由所选后端的运行环境提供。未启用后端的依赖缺失不影响本实例启动。
-
-### 5.3 环境变量
-
-基类不增加环境变量。运行库选项和设备约束见各后端的第 5 章。
-
-### 5.4 Transport 接口契约
-
-`Transport` 是面向具体传输协议的异步执行接口。一个实例可服务多块内存、多个文件和多个对端。每个实例独立处理原生登记、连接、任务调度、合批、分片和完成确认。TE 负责选路、批次管理、执行进度检查和结果归并。
-
-**在现有读写契约内，新增协议只需实现并导出独立的后端。** TE 按固定顺序调用 `Query`。后端只判断自身能否执行本次操作，无需声明优先级。后端之间不相互调用，也不读取彼此的私有状态。例如，只能将文件读入 DRAM 的后端在这一步结束后交付结果，由 TE 决定是否继续发送或拷入设备。
-
-| 阶段 | 必须实现 | 可选实现与默认行为 |
-| --- | --- | --- |
-| 实例管理 | `Start`、`Drain`、`Finalize` | 启动失败由当前实例回滚 |
-| 资源准备 | `RegisterBuffer`、`UnregisterBuffer` | `RegisterFile` 和 `UnregisterFile` 成对覆盖，默认不支持 |
-| 传输执行 | `Query`、`Submit`、`GetTransferStatus` | `Cancel` 默认不支持独立取消 |
-| 批次管理 | TE 保证调用配对 | `AllocateBatch` 默认成功，`FreeBatch` 默认空操作。需要私有状态时可按需覆盖 |
-
-[装配](#装配与进度) · [后端批次](#后端批次的创建与回收) · [请求访问](#资源描述位置和有效期) · [选路](#query-只读判断候选区间) · [注册](#内存和文件注册) · [提交](#submit-逐项接管) · [状态查询](#gettransferstatus-读取终态) · [退出](#取消注销与停机)
-
-后端声明位于 `datasystem::v2`。`BatchID`、`RequestID`、`Request` 和 `Permission` 取自 [TE 公开声明](详细设计.md#transferengine-公开声明)。后端使用 `datasystem::Status`，接口不暴露厂商类型。插件构建和导出见[插件契约](../plugin/详细设计.md#5-对外接口)。
+| 必须实现的 8 个纯虚函数 | `Start`、`RegisterBuffer`、`UnregisterBuffer`、`Query`、`Submit`、`GetTransferStatus`、`Drain`、`Finalize` | 由具体后端实现，`Query` 为只读方法 |
+| 按能力覆盖的 3 个虚函数 | `RegisterFile`、`UnregisterFile`、`Cancel` | 默认返回 `K_NOT_SUPPORTED`。支持文件或块设备的后端成对实现登记与注销 |
+| 管理批次的 2 个虚函数 | `AllocateBatch`、`FreeBatch` | 默认建批成功，释放为空操作。执行器仍保证成功建批与释放一一配对，`FreeBatch` 为 `noexcept` |
+| 虚析构函数 | `~Transport` | 默认析构。已启动实例须先完成退出流程 |
 
 <details>
-<summary>Transport 的 C++17 声明、默认实现及受保护的访问器</summary>
+<summary>展开 transport.h 完整声明、英文参数注释与默认实现</summary>
 
 ```cpp
 #pragma once
@@ -490,59 +393,262 @@ struct TransportFactory : plugin::Factory<Transport, const std::string &> {
 
 </details>
 
-**状态与持有期。** 除 `FreeBatch` 外，虚函数均以 `Status` 报告调用结果，保留原始错误与阶段，不向外抛异常。`accepted[j]` 表示逐项受理，`Completion::status` 表示执行结果。TE 持有输入和输出容器，后端不能在返回后引用这些容器、其中的元素或输出指针。可选的 `attrs` 由 TE 提供。后端只能通过受保护的访问器取得当前请求和本实例的执行记录。
+### 4.2 开发视图
 
-#### 装配与进度
-
-每个独立 Transport 编译成一个 `.so`。开发者在实现文件中用 [`DS_EXPORT_PLUGIN`](../plugin/详细设计.md#开发者扩展接口) 导出实现类。TE 依据内置索引的实现名匹配配置、`BufferDesc::Attributes` 和 `FileDesc::Attributes`。工厂创建时接收私有参数，框架不代替 TE 启动后端。应用无需构造或传入后端对象。
-
-同一 HIXL 插件管理 HCCS、RoCE、UBoE 等内部链路。插件随包交付不代表所有运行环境都要安装它的设备依赖。TE 核心、Python 扩展与公共入口都要避免通过直接或间接链接强制引入未选插件的运行库。
-
-| 接口 | 装配职责 | 结果和调用方动作 |
-| --- | --- | --- |
-| `TransportFactory::Create(configJson, out)` | 通过导出声明生成创建入口。实现保存所需配置，返回本 TE 独有、尚未启动的实例 | 成功时由 TE 接管 `unique_ptr`。失败时不交付实例，不影响同一工厂的其他调用 |
-| `Start()` | 由 TE 在装配期间调用一次。初始化设备上下文、工作线程、队列和完成通知，准备好接收查询和资源注册 | `K_OK` 后方可调度。失败时清理该实例并向 TE 返回原始错误。启动期任一选中的后端失败时，所属 TE 的初始化失败，其他 TE 实例不受影响 |
-
-同一实例的线程安全由后端保证，包括同批不同下标的追加提交、并发查询及取消竞争。需要设备上下文的操作由插件安排在合适的线程。只有 `Transport::Finalize` 可以阻塞等待退出。其余接口不得等待设备完成、建链、队列空位或其他在途访问排空。耗时的登记准备按[注册契约](#内存和文件注册)异步推进。
-
-TE 的状态查询集合仅包含已接管且尚未结算的项。执行器轮转活跃批次和未决下标，限制每轮检查量，避免慢请求占满推进线程。无任务时可以休眠，存在未决工作时须继续推进。后端可用事件、原生完成队列或有界的非阻塞查询推进任务。设备回调只更新插件状态，用户 `Wait` 不直接查询设备。
-
-#### 后端自定义指标
-
-`Transport` 基类为每个实例管理独立的指标存储。后端只登记自身可观测的原生指标。TE 负责统计投递次数和逻辑请求结果。两者通过同一个 `GetMetrics()` 快照交付。没有原生指标的实现无需增加代码。创建参数、虚函数表和 Plugin 导出声明均保持不变。
-
-1. 在 `Start()` 中按名称和类型注册指标，保存基类返回的类型化句柄。初始化失败时随实例清理。插件库和工厂可在进程内复用，指标值不跨实例共享。
-2. 在原有观测位置通过句柄执行 `Inc()`、`Set(value)` 或 `Observe(value)`。更新路径不按字符串查表，不访问宿主的全局指标槽，不等待设备。并发更新和快照读取由基类的指标存储同步。
-3. TE 读取快照时按插件名分组。读取期间保持实例及指标存储有效，返回值独立于插件生命周期。快照只读已记录的值，不触发设备查询或新的插件加载。
-
-下例是观测位置的伪代码。`metrics_`、注册方法与句柄名只说明内部统计行为，具体的指标存储与访问接口待实现时细化。扩展者不应依赖这些名称。
+下列路径相对 `yuanrong-datasystem/`。`transport.h` 随子工程源码提供，应用侧仅依赖安装在 `include/datasystem/` 的公开头文件。
 
 ```text
-// HIXL: register once in Start(), then increment once per native read call.
-readRequests_ = metrics_.RegisterCounter("hixl_rh2d_read_request_total");
-// At the native read call site, even if multiple requests were merged:
-readRequests_.Inc();
-
-// UB: register once in Start(), then sample the in-flight WR count.
-inflightWr_ = metrics_.RegisterHistogram("urma_inflight_wr_count");
-// At the existing observation point:
-inflightWr_.Observe(inflightCount);
+├── include/datasystem/transfer_engine.h   应用接口、Request、BatchID、RequestID 和 Permission
+├── transfer_engine/
+│   ├── core/                              实例装配、批次访问器和执行记录
+│   └── transport/
+│       ├── transport.h                    协议扩展接口、资源描述、完成快照与工厂
+│       ├── ub/ub_transport.{h,cpp}         URMA 登记、投递与完成归并
+│       ├── hixl/hixl_transport.{h,cpp}     引擎绑定、异步组与结果分发
+│       ├── shm/shm_transport.{h,cpp}       共享映射与载荷拷贝
+│       └── tcp/tcp_transport.{h,cpp}       消息收发与目的端确认
+└── tests/
+    ├── ut/transfer_engine/                基类契约与各后端单元测试
+    └── st/transfer_engine/                多实例、跨进程与故障恢复验证
 ```
 
-例如，同一批次包含一次 64 KiB 的 UB 写和两次 32 KiB 的 HIXL 读。若 UB 拆成两条 WR，HIXL 把两次读合为一次原生调用，全部成功后，TE 统计一批、三项成功和 128 KiB 有效载荷。UB 观察两条 WR，HIXL 统计一次原生读取。分片、合批和安全回退不会改变原始请求数。
+`TransportFactory` 继承 `plugin::Factory<Transport, const std::string &>`，接口标识为 `datasystem.transport/1`。例如，UB 在实现文件中通过 `DS_EXPORT_PLUGIN(TransportFactory, "ub", UBTransport, AutoIfDevice("/dev/uburma/*"))` 导出工厂。TE 通过同一实现名匹配配置、工厂和已登记属性。设备库由相应插件链接。参见 [UB 开发视图](UB详细设计.md#42-开发视图)、[插件定义与导出](../plugin/详细设计.md#开发者扩展接口)和[依赖与链接边界](详细设计.md#91-基础依赖与链接边界)。
 
-#### 后端批次的创建与回收
+### 4.3 关键交互
 
-TE 以批次和具体的 Transport 实例为单位配对管理私有状态。`Query` 可以在建批前调用。首次实际选中并准备提交时，TE 调用 `AllocateBatch(batchId, requestCount)`。`requestCount` 是原始输入数组大小，给出可用下标的上界。下标稀疏时，插件可以先准备轻量索引，实际任务按受理量创建。此时不预占发送通道、设备队列或业务内存。
+#### UC1 创建、启动与退出
 
-| 条件 | TE 的责任 | 插件的责任 |
+```mermaid
+sequenceDiagram
+    participant E as TransferEngine
+    participant F as TransportFactory
+    participant T as Transport
+    participant X as TransferExecutor
+    participant S as SegmentManager
+    E->>F: Create(configJson, out)
+    F-->>E: 返回独立实例或创建错误
+    opt 创建成功
+        E->>T: Start()
+        alt 启动失败
+            T->>T: 撤销本实例已取得的资源
+            T-->>E: 原始错误
+            E->>E: 逆序清理本轮已启动实例
+        else 启动成功
+            T-->>E: K_OK
+            Note over E,S: 运行期间执行 UC2 和 UC3
+            E->>T: Drain()
+            T-->>E: K_OK，停止接受新工作
+            loop 尚有未交付终态
+                X->>T: GetTransferStatus(batchId, id, out)
+                T-->>X: 返回快照或查询错误
+            end
+            X->>T: 对剩余已建批记录逐一调用 FreeBatch
+            E->>S: 撤权并注销剩余登记
+            S->>T: UnregisterBuffer 或 UnregisterFile
+            E->>T: 后台调用 Finalize()
+            T-->>E: K_OK 可销毁，失败则隔离并上报
+        end
+    end
+```
+
+`TransferEngine::Finalize()` 向宿主非阻塞返回，`Transport::Finalize()` 在 TE 的后台线程中阻塞等待本实例的线程与回调退出。`Drain` 成功后，执行器继续查询未决项，确认全部访问结束后才能注销登记。失败时按 [6.3 风险与诊断](#63-风险与诊断)保留尚未安全释放的资源。
+
+#### UC2 本地登记与远端描述获取
+
+```mermaid
+sequenceDiagram
+    participant S as Worker 的 SegmentManager
+    participant T as Worker 的 Transport
+    participant D as 本地运行时
+    participant C as SDK 的 SegmentManager
+    S->>T: RegisterBuffer(buffer, mode, attrs)
+    T->>D: 核验权限，取得或复用本地注册
+    alt 已就绪
+        T-->>S: K_OK，返回允许导出的 attrs
+        C->>S: 经控制面获取授权段描述
+        S-->>C: 授权区间、代次与可导出属性
+        C->>C: 核验并缓存远端 BufferDesc
+    else 正在准备
+        T-->>S: K_NOT_READY
+        S->>T: 以原描述和相同权限继续准备
+    else 原生注册失败
+        T-->>S: 回滚本次新增状态，返回原始错误
+        S->>S: 协调整批回滚，不发布部分结果
+    end
+```
+
+SDK 的本地发送区由自己的 TE 按相同规则登记。对端描述仅作为 `GetRequest` 返回的目标引用。首次访问某块远端内存时，UB 按 [`BufferDesc` 粒度导入](UB详细设计.md#远端内存段的按需导入)，同一代次的后续访问可复用导入句柄。
+
+#### UC3 选路、受理、完成与批次释放
+
+```mermaid
+sequenceDiagram
+    participant X as TransferExecutor
+    participant T as Transport
+    participant D as 原生运行时
+    X->>T: Query(batchId, id)
+    T->>T: GetRequest，核验整个范围
+    T-->>X: 返回能力判断
+    opt 选中该后端
+        opt 本批首次使用该实例
+            X->>T: AllocateBatch(batchId, requestCount)
+            T-->>X: 成功或建批错误
+        end
+        alt 建批失败
+            X->>X: 保留错误，不调用 Submit 或 FreeBatch
+        else 批次可用
+            X->>T: Submit(batchId, ids, accepted)
+            T->>T: 关联受理项与原下标，保存截止点
+            T-->>X: 调用状态及逐项受理结果
+            opt 存在受理项
+                par 后端推进原生任务
+                    T->>D: 按需建链、导入与投递
+                    D-->>T: 原生完成
+                    T->>T: 核验可见性，发布 Completion
+                and 执行器查询进度
+                    loop 仅查询已受理且尚未结算的项
+                        X->>T: GetTransferStatus(batchId, id, out)
+                        T-->>X: 在途、终态或查询错误
+                    end
+                end
+            end
+            Note over X,T: 无后续提交，终态已收齐，相关调用已退出
+            X->>T: FreeBatch(batchId)
+        end
+    end
+```
+
+序列图展示一次异步投递。执行器可在原生操作完成前查询，后端也可在 `Submit` 返回前完成短操作。后端须先建立受理项与原下标的关联，再允许原生完成事件到达。执行器仅在收到受理决定后查询对应项。对同一批次的追加提交复用已初始化的私有记录。
+
+| 失败位置 | 可观察状态 | 执行器处理 |
 | --- | --- | --- |
-| 同一组合的首次并发提交 | 合并为一次初始化，完成后才允许 `Submit` 访问该槽 | 准备批次级记录，失败时回滚本次初始化 |
-| 建批失败 | 丢弃临时槽，对受影响的项返回错误。本批在该实例上不再提交，不调用 `FreeBatch` | 不留设备访问或异步工作。其他实例已接管的项不受影响 |
-| 建批成功 | 可多次提交不同原下标。即使全拒绝、取消或停机，最终也调用一次 `FreeBatch` | 只为已接管项保存可查询结果。当前在途数归零时仍可能收到追加提交 |
-| 整批执行结束 | 确定不会再提交、全部已接管结果已交接且相关调用已退出，逐实例调用 `FreeBatch` 并清空私有槽 | 不阻塞等待设备。后台若仍需使用内部对象，须独立持有，不能继续引用槽、登记或用户内存 |
+| 能力检查 | `Query` 返回 `K_NOT_SUPPORTED` | 排除该候选，不为本次尝试建批 |
+| 建批 | `AllocateBatch` 失败 | 本批不再向该实例提交，该实例负责回滚初始化 |
+| 提交 | 调用失败或某项被拒绝 | 按[受理结果](#submit-逐项接管)处理。已成功建批的实例仍须配对释放 |
+| 进度查询 | 调用失败，`out` 为空 | 保留在途引用并诊断，不能用查询错误替代传输结果 |
+| 已受理操作执行失败 | 查询成功，`out->status` 为错误 | 依据错误和目的端影响判断是否满足[安全回退条件](TransferExecutor详细设计.md#建链失败后的自动回退) |
 
-**私有数据如何关联。** TE 在装配时为实例分配紧凑下标。批次执行记录中的槽数组在提交前固定容量，实际数据按需创建。基类按本实例下标直接访问对应槽。写入时移交一份所有权，读取时取得借用引用，无需按请求构造映射表或复制共享句柄。插件在本实例中固定使用同一私有类型。禁止从槽内强引用所属 `BatchID`，避免循环持有。若状态可随槽析构，`FreeBatch` 可沿用默认实现。
+### 4.4 模块依赖图
+
+```mermaid
+flowchart LR
+    E["TransferEngine"] -->|加载| F["TransportFactory"]
+    F -->|创建| T["Transport 实例"]
+    E -->|启动与退出| T
+    S["SegmentManager"] -->|授权范围与登记| T
+    X["TransferExecutor"] -->|分派与查询| T
+    X -->|持有| B["批次执行记录"]
+    T -->|受保护访问器| B
+    T -->|原生调用| D["运行库或系统接口"]
+```
+
+后端只访问本实例的私有记录和本次分派的请求。协议实现之间不相互调用。设备库类型限于对应插件，主库和 Python 扩展均不直接链接这些设备库。
+
+### 4.5 关键数据结构
+
+[`transport.h`](../api/transfer_engine/transport/transport.h) 定义基类 `Transport`、工厂 `TransportFactory`、三个数据结构、四个枚举和两个类型别名。`Request`、`BatchID`、`RequestID`、`SegmentID` 和 `Permission` 沿用 [TE 公开声明](详细设计.md#transferengine-公开声明)。
+
+#### Transport 与 TransportFactory
+
+| 成员 | 类型 | 所有权和并发约束 |
+| --- | --- | --- |
+| `TransportFactory::id` | `static constexpr auto` | 接口标识为 `datasystem.transport/1`。进程内可复用工厂，每次创建独立实例 |
+| `Transport::slot_` | `size_t` | TE 在装配时为本实例分配的稠密下标，初始化前为 `static_cast<size_t>(-1)`。运行期间只读，指向各批次中属于该实例的槽位 |
+
+TE 持有实例。实例拥有本后端的原生登记、连接、队列和工作线程。每个批次的私有记录由[批次执行记录](TransferExecutor详细设计.md#通过-batchid-取得登记和结果)持有，后端同步同一记录上的并发操作。实例重建后须重新登记与建链。
+
+#### BufferDesc
+
+`SegmentManager` 管理已解析的内存范围。后端只读借用，登记代次更新时发布新记录，正在使用旧记录的操作持有原版本至访问结束。
+
+| 字段或方法 | 类型或返回值 | 语义 |
+| --- | --- | --- |
+| `address`、`length` | `uint64_t` | 起始地址和可见长度，单位为字节。远端地址只在相应发布地址域内有效 |
+| `kind` | `BufferDesc::Kind` | `DRAM` 或 `HBM`，FabricMemory 属于主机内存 |
+| `device` | `int32_t` | 关联设备编号，无关联设备时为 `-1` |
+| `local` | `bool` | 描述是否属于本执行端的本地内存。只向后端登记本地内存 |
+| `readable`、`writable` | `bool` | 本地记录反映实际访问能力，远端记录反映 `OpenSegment` 确认的权限 |
+| `generation` | `uint64_t` | 登记或授权版本，与实例和地址域共同判断缓存是否有效 |
+| `NumaNode(offset, bytes) const` | `std::optional<int32_t>` | 对登记内子区间获取 [NUMA 提示](Platform详细设计.md#主机内存的-numa-提示)。跨节点取重叠最多的桶，位置未知、范围无效或非主机内存时返回空 |
+| `Attributes(backend) const` | `const Bytes *` | 借用指定后端的属性，缺失时返回 `nullptr`。返回值的有效期与所属描述一致 |
+
+#### FileDesc
+
+TE 针对获准访问的文件或块设备成员建立描述。同一登记代次和授权范围内的多个区间可共用描述。持盘方管理业务空间，后端独立维护原生句柄及其并发引用。
+
+| 字段或方法 | 类型或返回值 | 语义 |
+| --- | --- | --- |
+| `kind` | `FileDesc::Kind` | `FILE` 包括独立文件和容器文件，`BLOCK_DEVICE` 包括 NVMe 命名空间 |
+| `segmentId` | `SegmentID` | 当前 TE 内的段引用 |
+| `memberId` | `MemberID` | 段内成员标识，强类型枚举的底层类型为 `uint32_t`。仅在本实例使用，跨进程的文件编号来自 `Location::File::fileId` |
+| `capacity`、`baseOffset`、`alignment` | `uint64_t` | 允许寻址的长度、底层文件或设备内的起点和基础对齐，单位均为字节。后端在 `Query` 中核验附加约束 |
+| `local` | `bool` | 执行端能否直接访问该成员。本机可打开的共享文件、可直连的远端命名空间也可为真 |
+| `readable`、`writable` | `bool` | 本次授权允许的读写方向 |
+| `generation` | `uint64_t` | 成员登记或授权代次。结合发布实例、成员身份与范围校验复用条件 |
+| `Attributes(backend) const` | `const Bytes *` | 借用该实现的访问属性，缺失时返回 `nullptr`。禁止用对端文件描述符数值作为本地句柄 |
+
+#### Bytes 与 DescRef
+
+`Bytes` 为 `std::vector<std::byte>`。本地属性可以包含分配来源或设备上下文。注册时输出的 `attrs` 仅包含允许发布的访问属性。后端不得直接序列化本地属性或跨进程传递私有句柄。
+
+`DescRef` 为 `std::variant<std::reference_wrapper<const BufferDesc>, std::reference_wrapper<const FileDesc>>`，只引用目标授权记录，不转移所有权。`GetRequest` 分别返回请求、可空的本地登记指针和必有的目标引用。只有未登记的普通发起方 DDR 可缺少本地登记。
+
+#### Completion
+
+每个已受理的原下标对应一份稳定的完成快照。后端先填充字段再发布就绪状态，确保并发查询只能观察到完整的快照。首次交付后可回收执行额度，快照保留至 `FreeBatch`。TE 保存独立的结算结果供 `Wait` 使用。
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `status` | `Status` | 当前项的传输结果，保留原始错误。查询调用本身的结果由 `GetTransferStatus` 返回 |
+| `bytes` | `uint64_t` | 已确认的字节数，上限为 `Request::length`，无法确认时为 0 |
+| `effect` | `Completion::Effect` | 目的端未改变（`UNCHANGED`）、已写入确定的连续前缀（`PREFIX`）或影响范围不确定（`UNKNOWN`）。`READ` 的目的端为发起方缓冲，`WRITE` 的目的端为目标区间 |
+
+### 4.6 组件接口设计
+
+基类向派生类提供四个 `protected` 访问器。执行器预先解析资源并固定请求记录，后端按原下标读取，无需重复查询地址索引。
+
+| 调用 | 访问对象 | 调用条件 |
+| --- | --- | --- |
+| `GetRequest(batchId, id)` | 原始请求引用、可空的本地登记指针和目标描述引用 | 从 `Query` 起可用。未登记普通 DDR 的本地登记指针为空，`Request::source` 仍是载荷地址。未接管项不可留存引用 |
+| `GetDeadline(batchId, id)` | 本进程单调时钟截止点 | 建链和投递共用。原生接口要求相对时间时按当前时刻折算，跨进程仅传递剩余时长 |
+| `SetBatchData<T>(batchId, data)` | 将私有状态安装到本实例的槽位 | 仅在本实例的 `AllocateBatch` 中安装一次。无需私有数据时可使用默认实现 |
+| `GetBatchData<T>(batchId)` | 借用已安装的同类型状态 | 建批成功后至 `FreeBatch` 清理期间。`Query` 可能早于建批，不能读取该槽 |
+
+`GetRequest` 和 `GetDeadline` 为静态方法，分别返回 `std::tuple<const Request &, const BufferDesc *, DescRef>` 和 `std::chrono::steady_clock::time_point`。截止点为 `time_point::max()` 时表示不限时。`SetBatchData<T>` 接收非空 `std::shared_ptr<T>`，`GetBatchData<T>` 返回借用的 `T &`，读写必须使用同一类型。
+
+#### 资源描述、位置和有效期
+
+`Query` 和 `Submit` 读取同一版本的请求及其登记。`Submit` 通过本次分派的 `ids[j]` 取得原请求下标。
+
+```cpp
+auto [req, source, target] = GetRequest(batchId, ids[j]);
+```
+
+`req` 为 `const Request &`，`source` 为本地登记指针，`target` 为目标授权记录的 `DescRef`。通过 `std::reference_wrapper::get()` 取得目标描述。`READ` 要求目标可读、发起方缓冲可写，`WRITE` 要求发起方缓冲可读、目标可写。
+
+| 对象 | 持有者 | 有效期与访问约束 |
+| --- | --- | --- |
+| 请求及输入输出容器 | TE | 后端在 `Submit` 返回前保存异步执行所需字段，不保留请求引用。仅参与 `Query` 的后端在返回时结束借用 |
+| 本地登记 | SegmentManager | 从进入准备状态或登记成功起，保持记录地址和依赖稳定，直至完成注销或准备失败且已回滚 |
+| 远端授权描述 | SegmentManager 与执行器 | 刷新时发布新版本，已受理项持有原版本至终态。撤权限制新访问，既有访问仍须排空 |
+| 请求涉及的业务空间 | 宿主 | 提交前固定原分配，仅授权相应对象范围。未登记的 DDR 也须保持有效，后端不得跨请求缓存其地址。Worker 根据业务引用决定何时调用 `Free` |
+| 原生句柄 | 具体后端 | 按实例、资源身份与代次核验复用条件。跨进程重新构造记录，禁止以裸地址、句柄数值或单独的 `MemberID` 识别资源 |
+
+**地址和偏移。** 后端在实际投递前复核范围和授权。物理登记可覆盖更大范围，扩读或读改写超出授权时须另行取得许可。换算相对偏移前先检查起点下界。
+
+| 位置 | 相对偏移 | 执行时使用的位置 |
+| --- | --- | --- |
+| 已登记的发起方内存 | `uintptr_t(req.source) - source->address` | 直接使用发起方地址，或相对真实设备注册基址换算 |
+| 目标内存 | `req.targetOffset - remote.address` | 单边传输使用发布地址，SHM 使用本地映射基址与块内偏移 |
+| 目标文件或设备 | `req.targetOffset - file.baseOffset` | 文件内绝对偏移为 `req.targetOffset`，块设备按原生粒度换算 |
+
+两端分别检查 `req.length > 0`、`offset <= size` 和 `req.length <= size - offset`。这里的 `size` 为 `BufferDesc::length` 或 `FileDesc::capacity`。同时检查授权子区间、地址加法溢出、对齐和原生参数宽度。
+
+#### 批次私有记录
+
+执行器在提交前固定实例槽数组的容量，首次为某实例成功建批后，后续提交复用该槽。批次记录持有插件私有对象，插件不得反向强持有 `BatchID`。当私有资源可以随槽析构时，`FreeBatch` 可沿用默认空实现。
+
+以下示例展示 UB 在建批阶段安装 [`UbBatch`](UB详细设计.md#45-关键数据结构)。
 
 ```cpp
 /// @param[in] batchId Engine batch assigned to this backend.
@@ -573,44 +679,84 @@ Status UBTransport::AllocateBatch(const BatchID &batchId, size_t requestCount)
 
 设备队列、已接管任务的容量和批次记录分别计量。插件限制批次记录的总内存，避免大量慢批次留存无界状态。若同批的 HIXL 仍在执行，已经安全完成的 UB 可以先归还通道和设备资源。UB 首次向 TE 成功交付结果后即可归还其任务额度，用户稍后读取结果不影响后续提交。
 
-#### 资源描述、位置和有效期
+## 5. 对外接口
 
-`Query` 和 `Submit` 通过基类非虚函数取得同一份请求及其登记。编号仅限本次分派的下标。该访问器按批次记录直接取值，无需回查地址索引。
+### 5.1 调用接口
 
-```cpp
-auto [req, source, target] = GetRequest(batchId, ids[j]);
-```
+`Transport` 面向 TE 内部调用方和后端开发者。应用使用 [TE 公开接口](详细设计.md#transferengine-公开声明)。下表中的频率以一个后端实例为单位，完整 C++ 签名见 [4.1 类图与声明](#41-类图)。
 
-`req` 是借用的 `const Request &`，`source` 是本地登记的只读指针。仅未登记的普通发起方 DDR 允许空指针，TE 不为它另建描述。`target` 使用 `DescRef` 引用内存或存储的授权记录，始终存在。`std::reference_wrapper` 通过 `.get()` 取得原对象。异步插件在 `Submit` 返回前保存所需字段，不能保留请求引用或靠批次句柄再次取得已结算的执行信息。
+| 接口 | 调用方 | 频率 | 说明 |
+| --- | --- | --- | --- |
+| `Start` | TE | 创建后一次 | 成功后允许登记与调度，失败时回滚已取得的实例资源 |
+| `RegisterBuffer`、`RegisterFile` | SegmentManager | 按本地范围或成员，允许幂等重入 | 准备资源，按需输出可导出属性 |
+| `UnregisterBuffer`、`UnregisterFile` | SegmentManager | 按原登记撤销，未就绪可重试 | 解除后端访问能力，保留业务数据与空间 |
+| `Query` | TransferExecutor | 每个候选请求 | 只读判定完整区间的可执行性 |
+| `AllocateBatch` | TransferExecutor | 每批首次选中本实例时一次 | 按原请求总数准备私有记录 |
+| `Submit` | TransferExecutor | 每组原下标一次，允许追加 | 非阻塞返回调用状态与逐项受理决定 |
+| `GetTransferStatus` | TransferExecutor | 每个受理项可多次查询 | 读取在途状态或稳定终态，不消费结果 |
+| `Cancel` | TransferExecutor | 按需 | 提交取消意图，仍须等候终态 |
+| `FreeBatch` | TransferExecutor | 每次成功建批对应一次 | 释放私有记录，不阻塞，不抛异常 |
+| `Drain` | TE | 实例退出时 | 停止新增工作，继续推进在途项 |
+| `Finalize` | TE 后台线程 | 排空与注销完成后一次 | 阻塞等待线程与回调退出，成功后才可销毁实例 |
 
-| 字段 | 含义 |
-| --- | --- |
-| `BufferDesc.address / length` | 内存描述覆盖的起始地址和字节数。`kind` 与 `device` 描述介质和设备，无关联设备时为 -1 |
-| `BufferDesc.NumaNode(offset, bytes)` | 查询[主机内存的 NUMA 提示](Platform详细设计.md#主机内存的-numa-提示)。跨节点时取重叠最多的单个桶。后端可按分片查询。无效范围、未知位置或非主机内存返回空 |
-| `FileDesc.kind` | 由 TE 从已核验的登记解析。单对象文件与容器文件均为 `FILE`，NVMe 命名空间为 `BLOCK_DEVICE`。访问协议和分配策略不参与资源分类 |
-| `FileDesc.segmentId / memberId` | 当前 TE 实例的段引用和段内文件或块设备成员。`memberId` 仅供本地后端使用，跨进程传递的文件编号来自 `Location::File` 的 `fileId`。`FileDesc` 对应整个成员，同一登记代次和访问范围内的多个区间可共用一份描述 |
-| `capacity / baseOffset / alignment` | 成员可寻址字节数、成员在底层文件或设备中的起点、基础字节对齐。额外的设备约束由后端在 `Query` 内部核验 |
-| `local / readable / writable` | 资源在本步执行节点能否本地解析、是否可读、是否可写。本地缓冲按实际访问能力填写，对端内存描述按 `OpenSegment` 确认的权限填写。在执行节点可直接打开的共享文件或可直接访问的 NVMe-oF 命名空间也标记为 `local = true`。`READ` 要求 `target` 可读、`source` 可写，`WRITE` 则相反 |
-| `generation` | 本地登记或远端授权描述的代次，结合所属实例及地址域或段发布实例判断有效性。未登记的请求缓冲不能凭此字段复用注册或导出凭据。业务分配代次由宿主独立校验 |
-| `Attributes(backend)` | TE 按注册的后端名称提供只读属性，缺少时返回 `nullptr`。本地属性可描述地址域、分配来源、设备上下文或文件访问依据。远端内存属性保存经核验的对端实例、授权版本和该后端准备访问所需的凭据。字节串与记录同寿命，进程私有句柄不能跨进程传递 |
+**批次调用示例。** 在 UC3 中，若原批次有 5 项，执行器将原下标 0、2、4 分配给 UB，`accepted` 的索引对应本次传入的 `ids` 的位置。
 
-**访问权限与业务引用。** 打开段时确认各范围的读写权限。宿主交付地址或 `Location` 前持有原分配，将本次访问限定在对应对象范围内。撤销授权不能证明已经受理的访问结束。TE 和执行端在受理时校验登记、发布实例、授权有效性和范围，取得传输引用。共享登记可以大于本次授权。后端仅可访问操作指定的字节，扩读或读改写若超出授权须另行获得许可。TE 持有本次传输所需的登记和执行资源，至该项终态保证不再访问请求范围。在 DataSystem 中，Worker 独立跟踪业务引用并决定何时调用 `Free`。
-
-**描述稳定性。** TE 为记录提供稳定地址。未登记缓冲由应用保持有效，后端不得跨请求缓存原地址。只做查询时至少覆盖本次调用。本地内存或文件注册成功或进入准备中后，TE 保持同一份记录及其依赖有效，直至该后端完成对应注销或准备失败且已回滚。远端内存描述由 TE 的段记录持有，已受理的操作保留其使用的只读版本至终态。刷新时发布新的只读记录，旧记录单独排空。后端缓存原生句柄时须独立核验身份和代次，不得跨操作保留已失效的描述指针。跨进程重新构造记录，不能用进程内指针、裸地址、文件句柄数值或单独的 `MemberID` 识别旧资源。
-
-**地址和偏移。** 请求保留发起方实际地址、目标的发布地址或存储成员内的绝对字节偏移。TE 已核验访问范围。后端按具体设备接口使用绝对位置或换算相对偏移。做减法前先检查起点下界。
-
-| 位置 | 相对偏移 | 执行时使用的位置 |
+| 调用次序 | 示例输入和输出 | 执行器动作 |
 | --- | --- | --- |
-| 已登记的发起方内存 | `uintptr_t(req.source) - source->address` | 直接使用发起方地址，或相对真实设备注册基址换算 |
-| 目标内存 | `req.targetOffset - remote.address` | 单边传输使用发布地址，SHM 使用本地映射基址与块内偏移 |
-| 目标文件或设备 | `req.targetOffset - file.baseOffset` | 文件内绝对偏移为 `req.targetOffset`，块设备按原生粒度换算 |
+| 1 | `Query(b, 0)`、`Query(b, 2)`、`Query(b, 4)` 可行。`AllocateBatch(b, 5)` 成功 | 5 是原请求总数，每个后端实例独立建批 |
+| 2 | `Submit(b, {0, 2, 4}, accepted)` 成功，逐项状态为 `K_OK, K_TRY_AGAIN, K_OK` | 结算下标 2 的队列拒绝，只推进 0、4 |
+| 3 | `GetTransferStatus(b, 4, out)` 成功且有值，0 仍无结果 | 接收 4 的执行结果，保留 0 的访问引用。查询成功和执行成功分别判断 |
+| 4 | 下标 0 已终结，无后续投递，相关并发访问均已退出 | `FreeBatch(b)` 恰好一次。用户仍可从 TE 的记录读取结果 |
 
-两端分别检查 `length > 0`、`offset <= size` 和 `length <= size - offset`。内存的 `size` 取 `length`，文件的 `size` 取 `capacity`。再检查授权子区间、实际地址加法溢出、对齐和原生参数宽度。
+示例以数字简写强类型 `RequestID`。`accepted[1]` 对应原下标 2，调用方仍按原下标读取结果。
+
+### 5.2 部署与初始化参数
+
+| 参数名 | 类型 | 默认值 | 校验与生效时机 |
+| --- | --- | --- | --- |
+| `TransferEngine::Config::transports` | `std::map<std::string, std::string>` | 空映射 | TE 初始化时执行[后端选择](详细设计.md#传输后端的选择与启动)。空映射按内置索引自动发现，非空时仅启用所列实现 |
+| `TransportFactory::Create` 的 `configJson` | `const std::string &` | 由 TE 传入，工厂无默认实参 | 单个后端的 JSON 对象文本。TE 校验结构和实现名，后端校验私有参数。启动失败保留原错误，不静默替换后端 |
+
+插件与主库须匹配接口版本和 ABI。HIXL 的 HCCS、RoCE、UBoE 等链路由同一插件管理。未选中插件的设备依赖无需加载。
+
+### 5.3 环境变量
+
+基类不定义环境变量。运行库与设备环境要求分别见 [UB](UB详细设计.md)、[HIXL](HIXL详细设计.md)、[SHM](SHM详细设计.md) 和 [TCP](TCP详细设计.md) 的第 5 章。
+
+### 5.4 Transport 接口契约
+
+[`transport.h`](../api/transfer_engine/transport/transport.h) 定义接口、参数方向和默认行为。除 `FreeBatch` 外，13 个公开操作均以 `datasystem::Status` 返回调用结果。后端保留原始错误与失败阶段，不允许异常越过插件边界。`Submit` 的返回值、`accepted[j]` 和 `Completion::status` 分别表示调用结果、逐项受理决定和实际传输结果。
+
+TE 持有本次调用的输入输出容器。调用结束后，后端不得引用这些容器、元素或输出指针。登记与任务的持有期限见[资源描述、位置和有效期](#资源描述位置和有效期)。[后端适配](#附录-a-后端适配)列出具体协议的执行与确认方式。
+
+#### 装配与进度
+
+`TransportFactory::Create(configJson, out)` 要求 `out` 在调用前为空。成功时通过 `std::unique_ptr` 向 TE 交付未启动的独立实例，失败时不交付实例。`Start` 准备设备上下文、队列、线程和通知资源。只有全部选中后端均启动成功，所属 TE 才可用。
+
+同一实例支持并发提交、查询与取消。除 `Transport::Finalize` 外，各接口不得阻塞等待建链、设备完成、队列空位或其他访问排空。执行器轮转活跃批次和未决下标，限制单轮检查量。后端通过事件、原生完成队列或有界的非阻塞查询推进任务。设备回调仅更新本实例状态。应用的 `Wait` 读取 TE 保存的结果，等待超时不会自动取消传输。
+
+#### 内存和文件注册
+
+| 接口 | 输入和输出 | 执行要求 |
+| --- | --- | --- |
+| `RegisterBuffer(buffer, mode, attrs)` | 登记与注销均要求 `buffer.local` 为真。`mode` 为对端权限上限，`attrs` 为可选输出 | 在 [RegisterMemory](SegmentManager详细设计.md#登记和注销已有内存) 阶段按范围、设备和权限取得或复用本地注册。无需物理登记时仍须验证访问能力。权限变更须先注销 |
+| `RegisterFile(file, attrs)` | TE 为已解析成员分配或复用 `MemberID`，提供范围与权限，`attrs` 为可选输出 | 核验成员映射与访问依据，可在执行时获取原生句柄，关闭空闲句柄后仍可凭有效登记重新打开。无法直接访问的私有盘由持盘方登记和执行 |
+| `UnregisterBuffer(buffer)`、`UnregisterFile(file)` | 使用原描述，按资源类型独立注销 | 停止新访问，在[注销条件](#取消注销与停机)满足后撤销相应访问能力。注销文件不影响共用的内存登记 |
+
+`attrs == nullptr` 表示本次省略导出。后续可用同一描述与权限补取属性，复用原生登记。成功时覆盖写入可发布的字节串，无附加属性时写入空串。对端通过 `Attributes(name)` 借用属性。凭据的范围和权限不得超过授权上限，无法满足时不得发布直访能力。控制面只交换核验后的属性。
+
+| 注册状态码 | 状态和后续动作 |
+| --- | --- |
+| `K_OK` | 本实例可使用该记录。重复注册同一记录保持幂等，只需一次对应的注销 |
+| `K_NOT_READY` | 后端保留准备状态。TE 用原记录及相同导出要求重试，后端只推进原工作。放弃时调用对应的注销接口 |
+| `K_TRY_AGAIN` | 本次未接管准备工作，TE 可在预算内退避重试 |
+| 其他失败 | 回滚本次新增状态，已有可用记录不受影响。格式或类型不支持返回 `K_NOT_SUPPORTED`，失效返回 `K_NOT_FOUND`，越权返回 `K_NOT_AUTHORIZED`，参数非法返回 `K_INVALID` |
+
+内存登记时，只有 `K_NOT_SUPPORTED` 表示该后端缺少相应能力。原生注册失败须返回原始错误，由 TE [整批回滚](SegmentManager详细设计.md#登记和注销已有内存)。非成功返回时不得使用导出结果。后台准备不能持有 `attrs` 指针。撤销中的记录不再接受新的注册或提交。独立授权的撤销先停止相关新访问并满足必要的硬件撤权条件，不能直接注销仍被其他访问使用的物理登记。
 
 #### Query 只读判断候选区间
 
-`Query(batchId, id)` 返回 `Status`。后端通过 `GetRequest` 只读检查整项请求的方向、两端描述、地址、长度、对齐和当前部署条件。允许在本地准备完成前查询。禁止在查询时建链、注册、导入、预留额度、发起 I/O 或修改登记。
+执行器按[固定顺序](TransferExecutor详细设计.md#46-组件接口设计)调用 `Query(batchId, id)`。后端通过 `GetRequest` 只读检查整项请求的方向、两端描述、地址、长度、对齐和当前部署条件。允许在本地准备完成前查询。禁止在查询时建链、注册、导入、预留额度、发起 I/O 或修改登记。
 
 | 结果 | 后端判断 | TE 行为 |
 | --- | --- | --- |
@@ -621,42 +767,20 @@ auto [req, source, target] = GetRequest(batchId, ids[j]);
 
 **未登记的本地缓冲。** SHM 和普通 TCP 通过 `Query` 判断能否直接访问原地址。TE 不对原地址调用 `RegisterBuffer`。调用方若改用已登记的收发区，TE 以该实际区间查询候选后端，各后端独立校验登记与访问条件。
 
-**长度和对齐由后端核验。** 后端按实际起点和长度判断内部各片能否执行，包括尾片。若整项超过单条设备命令的上限，但可在后端内部分片完成，仍返回 `K_OK`。若无法覆盖完整区间，返回 `K_NOT_SUPPORTED`。TE 不拆短请求重试，也不拼接不同后端完成同一笔内存直传。
+**长度和对齐由后端核验。** 后端按实际起点和长度判断内部各片能否执行，包括尾片。若整项超过单条设备命令的上限，但可在后端内部分片完成，仍返回 `K_OK`。若无法覆盖完整区间，返回 `K_NOT_SUPPORTED`。单笔内存直传由同一后端完整执行，TE 不拆分请求重试。
 
-**直达能力。** 声明直达的路径须对整个请求范围保证直达。例如同一文件的不同长度可能触发不同的 [cuFile 兼容路径](https://docs.nvidia.com/gpudirect-storage/api-reference-guide/usage.html)。无法保证时返回 `K_NOT_SUPPORTED`。显式多步传输仅在宿主已提供合适的中转区时可选，后端不得为业务隐式分配中转池。
+直达路径须覆盖整项请求。涉及存储的直达与多步路径约束见[附录中的存储适配](#ssd-与块设备)。
 
-多步路径须使用同一块实际中转缓冲验证相邻两步。先确认读盘后端能写入该缓冲、网络后端能读出该缓冲，再开始该窗口的读盘。只验证两端都支持 DRAM 无法证明缓冲可共用。
+#### 后端批次的创建与回收
 
-#### 内存和文件注册
+TE 以批次和具体的 Transport 实例为单位配对管理私有状态。`Query` 可以在建批前调用。首次实际选中并准备提交时，TE 调用 `AllocateBatch(batchId, requestCount)`。`requestCount` 是原始输入数组大小，给出可用下标的上界。下标稀疏时，插件可以先准备轻量索引，实际任务按受理量创建。此时不预占发送通道、设备队列或业务内存。
 
-本地内存在 [RegisterMemory](SegmentManager详细设计.md#登记和注销已有内存) 阶段自动识别候选后端。TE 首次调用 `Transport::RegisterBuffer` 时即传入本批的对端权限上限，后续请求复用登记结果。
-
-**内存注册只作用于本地。** 提供方和访问方各自注册本实例需要登记的内存。`RegisterBuffer` 和 `UnregisterBuffer` 的输入必须满足 `buffer.local == true`。原生注册句柄留在所属进程，控制面只交换获准导出的凭据。
-
-**本地访问能力与对端权限。** 本地 `BufferDesc` 的 `readable` 和 `writable` 描述当前进程的实际访问能力。`mode` 限定后端可以向对端授予的最大权限。后端在原生注册和导出凭据时均须遵守该上限。`attrs == nullptr` 仅省略本次导出。推进准备中的注册或稍后补取发布凭据时，TE 传入同一描述和原权限，后端复用原有注册。变更权限须先成功注销再登记。
-
-例如 SDK 将可读写接收区按 `WRONLY` 登记。SDK 侧的调用为 `transport.RegisterBuffer(buffer, Permission::WRONLY, &attrs)`。本地 `readable` 和 `writable` 都为真。Worker 打开授权段后，对应远端描述仅 `writable` 为真。Worker 可执行 `WRITE`，尝试 `READ` 时在投递前被拒绝。写回成功后 SDK 可以读取接收区。
-
-**远端描述随请求解析。** `OpenSegment` 核验并缓存对端发布的描述。收到请求后，TE 根据 `targetId` 和目标地址找到对应的授权范围。`Query` 和 `Submit` 使用 `GetRequest` 取得同一版本的只读描述。远端无需在本地调用 `RegisterBuffer`。选中的后端接管后按需建链和导入。
-
-| 接口与场景 | 后端实现要求 |
-| --- | --- |
-| `RegisterBuffer(buffer, mode, attrs)`，本地内存 | 按本地范围、设备上下文和对端权限上限取得或复用原生注册。无需物理登记时仍须验证所需访问能力 |
-| `RegisterFile(file, attrs)`，文件或块设备 | 核验成员映射和访问依据，准备可复用的成员记录。原生句柄可在执行时按需取得。导入时校验对端实例、代次和属性。本机无法直接访问的私有盘由持盘方注册和执行 |
-| `UnregisterBuffer(buffer)`、`UnregisterFile(file)` | 分别撤销该描述的准备工作或已取得的访问能力，遵循[取消、注销与停机](#取消注销与停机)的排空要求。两类资源独立注销 |
-
-TE 根据存储登记解析具体位置时，在本实例的段内创建或复用成员记录，为新成员分配 `MemberID`。`Transport::RegisterFile(file, attrs)` 为已有成员准备访问凭据。空间分配独立由持盘方管理。同一成员登记可跨区间复用，每次操作仍须核验授权。后端关闭空闲句柄后可凭有效记录重新准备访问，TE 无需为此重新调用 `RegisterFile`。两份文件共用同一块 HBM 时，注销其中一份文件不影响另一份文件或 HBM 的注册。
-
-**导出。** 两个注册接口通过可选出参 `attrs` 返回可发布的后端属性。对端通过相应描述的 `Attributes(name)` 读取这些属性。仅本地使用时省略。提供方需要发布时传入 `&attrs`，成功后覆盖写入供控制面分发的后端描述，无附加数据时写空字节串。已注册资源首次需要导出时可补取描述，复用原生登记。控制面按授权分发。若原生凭据会授予更大的范围或更多权限，后端须使用满足约束的受限凭据或受信执行路径。无合规方式时不发布该直访能力。明确拒绝授权后不得改走其他路径绕过限制。
-
-| 注册状态码 | 状态和后续动作 |
-| --- | --- |
-| `K_OK` | 本实例可使用该记录。重复注册同一记录保持幂等，只需一次对应的注销 |
-| `K_NOT_READY` | 后端保留准备状态。TE 用原记录及相同导出要求重试，后端只推进原工作。放弃时调用对应的注销接口 |
-| `K_TRY_AGAIN` | 本次未接管准备工作，TE 可在预算内退避重试 |
-| 其他失败 | 回滚本次新增状态，已有可用记录不受影响。格式或类型不支持返回 `K_NOT_SUPPORTED`，失效返回 `K_NOT_FOUND`，越权返回 `K_NOT_AUTHORIZED`，参数非法返回 `K_INVALID` |
-
-对内存登记，仅明确的 `K_NOT_SUPPORTED` 可以按能力不支持处理。原生注册失败须返回原始错误，由 TE [整批回滚](SegmentManager详细设计.md#登记和注销已有内存)。非成功返回时不得使用导出结果。后台准备不能持有 `attrs` 指针。撤销中的记录不再接受新的注册或提交。独立授权的撤销先停止相关新访问并满足必要的硬件撤权条件，不能直接注销仍被其他访问使用的物理登记。
+| 条件 | TE 的责任 | 插件的责任 |
+| --- | --- | --- |
+| 同一组合的首次并发提交 | 合并为一次初始化，完成后才允许 `Submit` 访问该槽 | 准备批次级记录，失败时回滚本次初始化 |
+| 建批失败 | 丢弃临时槽，对受影响的项返回错误。本批在该实例上不再提交，不调用 `FreeBatch` | 不留设备访问或异步工作。其他实例已接管的项不受影响 |
+| 建批成功 | 可多次提交不同原下标。即使全拒绝、取消或停机，最终也调用一次 `FreeBatch` | 只为已接管项保存可查询结果。当前在途数归零时仍可能收到追加提交 |
+| 整批执行结束 | 确定不会再提交、全部已接管结果已交接且相关调用已退出，逐实例调用 `FreeBatch` 并清空私有槽 | 不阻塞等待设备。后台若仍需使用内部对象，须独立持有，不能继续引用槽、登记或用户内存 |
 
 #### Submit 逐项接管
 
@@ -664,7 +788,7 @@ TE 根据存储登记解析具体位置时，在本实例的段内创建或复�
 
 **并发首次建链。** 选中的 Transport 根据对端实例、设备上下文和通道要求判断哪些操作可以共用连接。对通过校验且有受理额度的操作，`Submit` 填写 `accepted[i] = Status::OK()`，无需等待握手。首项触发异步建链，后续兼容的操作加入同一次建链，TE 通过 `GetTransferStatus` 读取各项终态。受理额度不足时，未接管项返回 `K_TRY_AGAIN`。后端自行决定一次建链需要创建的硬件队列数量。
 
-**有限时限的受理条件。** 对 `timeoutUs > 0` 的操作，后端必须能在到期时停止新投递，并在有限时间内确认旧访问已结束或已可靠隔离，无法再触及原范围。无法满足时，在接管前对该项返回 `K_NOT_SUPPORTED`。同步与异步遵循相同规则，单独取消的能力可选。若异常故障导致无法确认访问结束，须隔离相关资源、保留引用并上报，禁止仅凭等待时长交付终态。
+**限时请求的受理条件。** 对 `timeoutUs > 0` 的操作，后端必须能在到期时停止新投递，并在有限时间内确认旧访问已结束或已可靠隔离，无法再触及原范围。无法满足时，在接管前对该项返回 `K_NOT_SUPPORTED`。同步与异步遵循相同规则，单独取消的能力可选。若异常故障导致无法确认访问结束，须隔离相关资源、保留引用并上报，禁止仅凭等待时长交付终态。
 
 **单项时限。** TE 受理批次时按单调时钟计算各项截止点，检查时间单位换算及加法溢出，不派发已过期项。请求中的 `timeoutUs` 保留原始预算，0 表示不限时。插件在 `Submit` 中调用 `GetDeadline(batchId, id)`，保存本地绝对截止点。排队、建链、换路和分片共用这一时限。传往其他进程时只传剩余时长。原生派发前复核实例、登记代次、授权、范围、方向和剩余时间。已接管但尚未投递便到期时交付 `K_TRANSFER_TIMEOUT`、`UNCHANGED` 和 0 字节的终态。已投递项按[访问结束条件](#gettransferstatus-读取终态)处理。
 
@@ -731,13 +855,120 @@ TE 在注销前停止新引用并满足撤权条件。两类注销都使用注�
 
 `Drain` 生效后，新登记、建批和提交返回 `K_SHUTTING_DOWN`。排空期间仍支持 `GetTransferStatus`、`Cancel`、`FreeBatch` 和已实现的注销操作。后端不能等到 `Finalize` 才启动排空。TE 收齐终态、释放批次、完成撤权与注销，再调用 `Finalize`。解除物理登记与业务空间归还分别执行。
 
-### 5.5 后端适配
+## 6. 约束与风险
 
-后端只处理本实例能直接执行的操作。内存后端实现缓冲登记和内存搬运即可。存储后端还需实现文件注册与注销，负责内存和文件之间的传输。两者共用[Transport 契约](#54-transport-接口契约)的逐项接管和完成规则。
+### 6.1 约束
+
+| 序号 | 约束 | 违规后果 |
+| --- | --- | --- |
+| 1 | 每个后端保证同一实例及同批不同项的并发安全，TE 不通过全局互斥锁串行化请求 | 同批多次投递、状态查询或取消竞争可能导致重复结算或阻塞无关请求 |
+| 2 | 后端仅访问获准的字节范围。缓存按对端实例、代次和实际设备校验 | 同址复用、重启或撤权后仍可能访问旧资源 |
+| 3 | 逐项受理前准备结果空间。已受理项只有在访问停止或可靠隔离后才可交付终态 | 引用提前释放，迟到写入可能破坏复用后的数据 |
+| 4 | 先停止新工作，收齐终态、释放批次并注销登记，最后阻塞退出 | 回调可能访问已析构的实例，或因提前停止进度线程而无法排空 |
+
+### 6.2 性能与资源上限
+
+`Transport` 位于每项传输的性能关键路径。登记与批次初始化的开销可以分摊，逐项能力判断、投递和终态查询直接影响端到端时延。
+
+| 环节 | 主要影响 | 验证方法 |
+| --- | --- | --- |
+| `Query` | 重复查找登记、打开连接或加载运行库放大候选数量的成本 | 分离登记、首次建链和稳态。命中引用时不重新探测、建链或导入 |
+| `Submit` | 合批减少投递次数，过大分组可能放大排队时延 | 逐项记录受理，分别观察原生投递数、拒绝率和批次尾时延 |
+| 进度与回收 | 慢项占用结果槽，错误地延迟归还硬件额度会阻塞其他批次 | 验证原生资源可安全归还时及时复用，已完成记录可读到 `FreeBatch`，用户长期保留句柄不占用设备额度 |
+
+设备队列、任务额度和批次记录的上限由各后端设置。执行器不预留设备额度。容量验证分别统计可受理项数、尚未交付的终态数和私有记录占用，检查达到上限时新项被拒绝、在途项仍可完成。
+
+### 6.3 风险与诊断
+
+| 序号 | 风险和触发条件 | 影响范围 | 诊断依据 | 缓解与恢复 |
+| --- | --- | --- | --- | --- |
+| 1 | 启动或本地登记失败 | 所属 TE 或本批新增登记 | 插件名、失败阶段、原始错误、准备尝试次数 | 启动失败逆序回滚。登记返回 `K_NOT_READY` 时复用原记录继续推进，放弃时执行注销 |
+| 2 | 建链或投递失败 | 对端连接及关联请求 | 实例、原下标、投递状态和目的端影响 | 区分未受理和已受理。仅执行器可按[回退条件](TransferExecutor详细设计.md#建链失败后的自动回退)改选路径。队列满直接报告 |
+| 3 | 状态查询失败、设备超时或完成丢失 | 尚未确认结束的在途范围 | 原生错误、最久未决项和排空进度 | 保留登记及任务引用，隔离受影响的资源。确认不再访问后，按实际影响交付终态 |
+| 4 | 排空、撤权、注销或退出失败 | 相关实例及登记 | 区分 `Drain`、注销、`Finalize` 的返回状态，核对剩余回调 | 保持未确认安全的资源有效并上报。其他独立实例继续推进，禁止重复清理 |
+
+#### 后端自定义指标
+
+应用通过 [`TransferEngine::GetMetrics()`](详细设计.md#读取和汇总指标) 获取累计快照。TE 统计逻辑请求与投递次数，各后端按实例记录原生指标。`transport.h` 未定义对外的指标注册方法，指标存储与采集句柄由内部实现管理。
+
+1. 启动时按名称与类型登记所需的原生指标，保存类型化句柄。实例启动失败时同步清理。插件库和工厂可复用，指标值按实例隔离。
+2. 在原生操作的观测点直接使用句柄更新，避免字符串查表、访问宿主全局指标槽或等待设备。指标存储负责并发更新和快照读取的同步。
+3. TE 读取时按插件名分组，在读取期间保持实例和指标存储有效。返回的快照独立于插件生命周期，读取过程不触发设备查询或插件加载。
+
+指标采集点与原生操作对应。HIXL 每次实际发起读取时递增 `hixl_rh2d_read_request_total`，UB 在观测在途工作请求数时更新 `urma_inflight_wr_count`。指标句柄属于实现细节，不增加 `Transport` 虚函数。
+
+例如，同一批次包含一次 64 KiB 的 UB 写和两次 32 KiB 的 HIXL 读。若 UB 拆成两条 WR，HIXL 把两次读合为一次原生调用，全部成功后，TE 统计一批、三项成功和 128 KiB 有效载荷。UB 观察两条 WR，HIXL 统计一次原生读取。分片、合批和安全回退不会改变原始请求数。
+
+## 7. 落地步骤
+
+### 7.1 TE 核心与插件装配
+
+| 阶段 | 组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| P0 | TE 与 Plugin | 实现工厂加载、实例创建、`Start`、`Drain` 与后台 `Finalize` | `transport.h`、插件加载器 | 可控插件完成 IT1 的启动、失败回滚与独立退出 |
+| P0 | SegmentManager | 提供可复用的稳定描述、权限收窄、属性导出和整批回滚 | 资源描述与段发布能力 | IT2 通过，失败后无部分发布，无多余原生引用 |
+| P0 | TransferExecutor | 实现四个访问器、实例槽、逐项受理、终态归并与批次清理 | 已解析请求与原下标关联 | IT3 通过，拒绝项无访问，成功建批与释放次数相等 |
+
+### 7.2 协议后端与业务接入
+
+| 阶段 | 组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| P0 | SHM、TCP | 分别接入共享映射与消息传输，复用同一套后端契约测试 | 主机环境及对应插件 | 单独启用和同时启用时，完成条件均符合[内存后端](#内存后端)约定 |
+| 设备联调 | UB、HIXL | 独立插件、设备注册、异步执行与故障隔离 | 对应设备与运行库 | 各后端通过 IT1 至 IT3 和协议专属测试，未选中时无需其设备依赖 |
+| 集成验证 | SDK、Worker | 分别装配 TE，复用原请求接入读写流程 | 对应协议已完成联调 | 验证数据、权限、业务资源持有及端到端时延。更换后端无需修改请求 |
+| 存储专项 | 文件与块设备后端 | P0 通过模拟实现检验预留接口，真实设备另行验证 | 已授权的成员描述及访问依据 | 模拟验证与真实设备验收结果分别记录 |
+
+## 8. 测试方案
+
+### 8.1 单元测试（UT）
+
+以下为 `yuanrong-datasystem/tests/ut/transfer_engine/` 下的测试文件规划。公共契约测试使用可控后端记录接口顺序、原下标、引用数和原生访问次数，通过同步点控制并发交错。覆盖率按表中列出的分支和状态转换统计。
+
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `transport_lifecycle_test.cpp` | 创建、启动、排空、退出 | 取得部分资源后启动失败，排空期间提交新项，延迟回调退出 | 只回滚本实例。排空后拒绝新工作，已受理项仍可查询，回调退出后才能销毁 | 覆盖启动与退出的成功、失败路径 |
+| `transport_registration_test.cpp` | 登记、属性、权限与注销 | 原记录重入、补取属性、慢注册、两段共享物理登记、撤销后换代 | 原生注册不重复，旧凭据不再有效，最后一份引用解除后才释放 | 覆盖注册状态表各分支及独立注销 |
+| `transport_query_test.cpp` | 只读能力判定和范围检查 | 未登记 DDR、非零起点、尾片不对齐、64 MiB 写入与 16 MiB 单命令上限 | 无建链或登记副作用。可分片时只提交一项，尾片无法覆盖时排除候选 | 覆盖 `Query` 结果表和边界区间 |
+| `transport_batch_test.cpp` | 并发建批、追加与配对释放 | 两个线程首次选中同一实例，注入建批失败、全拒绝及回退后追加 | 只建批一次，失败无提交和释放，成功恰好释放一次，追加不重置截止点 | 覆盖建批表全部条件 |
+| `transport_submit_test.cpp` | 受理决定和原下标映射 | 空输入、全拒绝、部分受理、复用输出容器、受理后原生投递失败 | 调用失败输出为空。受理项各有稳定终态，拒绝项无访问和完成事件 | 覆盖调用级和逐项结果分支 |
+| `transport_completion_test.cpp` | 完成、查询、取消与回收竞争 | 查询报错、空输出、乱序完成、超时、迟到回调、并发查询与取消 | 无提前注销。查询不消费结果，额度只归还一次，相关调用退出前不释放批次 | 覆盖三种查询结果和三种 `Effect` |
+| `transport_file_test.cpp` | 文件接口默认行为与模拟成员隔离 | 纯内存后端调用文件接口，模拟两个成员共用一块 HBM，分别注入注销或注册失败 | 默认返回 `K_NOT_SUPPORTED`。一个成员的失败不影响其他成员或内存登记 | 覆盖默认行为和独立登记、注销 |
+
+后端专属单元测试分别见 [UB](UB详细设计.md#8-测试方案)、[HIXL](HIXL详细设计.md#8-测试方案)、[SHM](SHM详细设计.md#8-测试方案) 和 [TCP](TCP详细设计.md#8-测试方案)。
+
+### 8.2 集成与系统测试（IT / ST）
+
+在 `tests/st/transfer_engine/` 组织跨实例和跨进程验证。先通过可控后端验证调用契约，再按相同用例切换到目标后端。
+
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 2、4 | A、B 两个 TE 使用同一插件，分别启动、访问并退出 | B 首次启动失败。重建 B 后，在 B 仍有在途项时关闭 A，延迟 A 的退出回调 | 启动错误可定位，B 的传输可完成。A 的 `Drain` 后仍能交付结果，`Finalize` 返回前实例未销毁 |
+| IT2 | UC2，目标 1、2 | Worker 以 `WRONLY` 登记接收区，SDK 打开段，先读再两次写入相同块的不同区间 | 首次登记延迟，随后刷新登记代次并重试旧引用 | 读被拒绝。打开段无建链或导入。UB 首次写入按块导入，第二次复用，旧代次不能发起新访问 |
+| IT3 | UC3，目标 1、2、3 | 采用 [5.1 的 5 项批次](#51-调用接口)，再对模拟存储成员执行非零偏移的读写 | 2 被拒绝，4 先于 0 完成。并发读取终态时暂缓一条查询返回 | 2 无原生访问、无重试。0 和 4 各结算一次，退出并发调用后只释放一次。模拟读写不影响相邻区间 |
+
+#### 后端契约
+
+| 补充验证 | 操作与断言 |
+| --- | --- |
+| 受理与回退 | 同批返回 `K_OK`、`K_TRY_AGAIN` 和 `K_NOT_SUPPORTED`。仅对返回 `K_NOT_SUPPORTED` 的项继续检查候选。模拟建链失败后的追加提交，原下标、登记版本和截止点不变，旧后端迟到快照不覆盖新结果 |
+| 回收与取消 | 分别保留用户句柄、提前销毁句柄或不调用 `Wait`，核对后端回收时点不变。测试取消不受支持、取消后原操作成功、短读和目的端影响未知。无终态时始终保留访问引用 |
+| 故障与隔离 | 在同一 TE 中为两个后端保留在途操作，注入设备移除、查询失败、排空失败、注销未完成或驱动阻塞。两者均收到 `Drain`，安全的后端可独立退出。未确认安全的资源保持有效，故障有记录且无重复清理 |
+| 模拟文件与设备 | 覆盖同段不同文件的相同偏移、不同提供方的相同成员号和非零授权起点。验证完整直达与宿主已提供中转区的组合路径，同一缓冲无法供相邻两步使用时不得组合 |
+| 存储专项 | 按 [NVMe-oF 示例](#nvme-of-直读示例)验证无存储端 TE 的回读，分别检查可 DMA 的 DDR、HBM 直达、显式中转和无法直达且无中转区的错误。对同一组对齐与非对齐请求比较启用直读前后的结果，并注入直读后端启动失败 |
+
+### 8.3 性能与恢复验证
+
+1. **基线与统计口径。** 在相同设备、网络拓扑、对象大小、批量与并发度下，使用相同的 `kvtest` 用例对比现有路径和 TE 路径。分别记录冷启动、首次访问和稳态端到端平均时延、P99、P99.99 和 PMax。UB 的负载与验收阈值沿用既有 `kvtest` 验收口径。
+2. **关键路径。** 记录原生登记、导入、投递、拒绝和完成次数。稳态命中不得重复登记或建链，查询不得再次访问载荷。对比任务额度、设备队列和批次记录的占用及回收时机。
+3. **恢复。** 在连接重建、登记换代和实例重启后重放同一组请求，核对数据内容、原下标和引用计数。旧凭据、旧连接及迟到回调不得影响新请求。设备可见性和原生资源释放须在相应硬件环境中验证。
+
+## 附录 A 后端适配
+
+各实现遵循 [4.1 的必选接口](#41-类图)。纯内存后端可沿用文件接口的默认行为。存储后端还需实现文件登记与注销，负责内存与存储之间的传输。两者共用[Transport 契约](#54-transport-接口契约)的逐项接管和完成规则。
 
 [内存后端](#内存后端) · [SHM](SHM详细设计.md#shm-建链与一次拷贝) · [GDS、SPDK 与文件 I/O](#ssd-与块设备) · [地址换算](#ub-与-hixl-共用的地址换算) · [UB 与 URMA](UB详细设计.md) · [HIXL](HIXL详细设计.md)
 
-#### 内存后端
+### 内存后端
 
 | 环节 | 接入要求 |
 | --- | --- |
@@ -761,16 +992,20 @@ TE 在注销前停止新引用并满足撤权条件。两类注销都使用注�
 
 后端实现分别见 [SHM 建链与一次拷贝](SHM详细设计.md)、[TCP 收发与确认](TCP详细设计.md)、[UB 批量投递](UB详细设计.md)和 [HIXL 异步组](HIXL详细设计.md)。
 
-#### SSD 与块设备
+### SSD 与块设备
 
 存储场景保留既有接口与换算示例，具体后端的落地和验收另行安排。
 
 <details>
 <summary>展开文件、块设备与直读路径的适配约束</summary>
 
+**直达能力。** 声明直达的路径须对整个请求范围保证直达。例如同一文件的不同长度可能触发不同的 [cuFile 兼容路径](https://docs.nvidia.com/gpudirect-storage/api-reference-guide/usage.html)。无法保证时返回 `K_NOT_SUPPORTED`。显式多步传输仅在宿主已提供合适的中转区时可选，后端不得为业务隐式分配中转池。
+
+多步路径须使用同一块实际中转缓冲验证相邻两步。先确认读盘后端能写入该缓冲、网络后端能读出该缓冲，再开始该窗口的读盘。只验证两端都支持 DRAM 无法证明缓冲可共用。
+
 `GetRequest` 返回的目标描述引用 `FileDesc` 时，`READ` 将选定成员的数据读到本地内存，`WRITE` 从本地内存写入该成员。后端使用已确认的段发布实例、成员、资源代次及本地文件或设备上下文。`Transport::RegisterFile` 只准备读写所需的本地资源。后端按 `FileDesc` 执行 I/O，无需接入 `StorageAllocator`。注销时仅释放登记引用和后端资源。业务版本发布和可选持久化独立处理。
 
-##### 文件与设备句柄的复用
+#### 文件与设备句柄的复用
 
 TE 管理 `FileDesc` 的登记与注销。**每个 Transport 自行决定原生句柄何时获取、共享、缓存和释放。** 例如，同机直写时即使 Worker TE 从未打开该文件，SDK 进程中的后端也必须独立满足以下约束。
 
@@ -786,13 +1021,13 @@ TE 管理 `FileDesc` 的登记与注销。**每个 Transport 自行决定原生�
 
 **成员记录退出。** TE 可以在成员闲置时通过 `UnregisterFile` 回收登记记录，避免动态文件的元数据持续增长。后端即使已关闭原生句柄，也要完成该记录的注销。实例注销时排空其余记录。后续访问仍有效的文件时，TE 可按需重新解析和登记。
 
-##### 位置换算
+#### 位置换算
 
 同一文件成员中的多笔分配共用 `FileDesc`。假设 `baseOffset = 4 MiB`，对象从文件内 12 MiB 处开始。读取对象内偏移 64 KiB 处的 8 KiB 时，`Request.targetOffset = 12 MiB + 64 KiB`。后端按 `Request.targetOffset - FileDesc.baseOffset` 计算窗口内偏移，得到 `8 MiB + 64 KiB`。使用文件绝对坐标的接口直接传入 `12 MiB + 64 KiB`。若目标是具有相同字节坐标的 NVMe 命名空间，逻辑块大小为 4 KiB，则起始 LBA 为 3088，块数为 2。
 
 对已登记的 GPU 缓冲，若 GDS 后端在自己的设备记录中查到实际注册基址 G，`BufferDesc.address = G + 128 KiB`，请求起点相对登记地址再偏移 4 KiB，则传给 cuFile 的基址仍为 G，缓冲偏移为 132 KiB。文件偏移单独计算。
 
-##### NVMe-oF 直读示例
+#### NVMe-oF 直读示例
 
 **由节点 A 管理远端命名空间。** A 上的应用调用 `StorageAllocator::Create` 创建 `NVME` 实例 `storage`，管理经 NVMe-oF 可达的命名空间窗口。应用将 `storage.Describe()` 登记到 A 的 TE，使用 `LOCAL_SEGMENT` 访问。远端只需提供存储服务。若窗口由 Worker 的分配器管理，则由 Worker 登记，SDK 通过 `OpenSegment` 取得 `workerSeg`，直连设备时也沿用该句柄。
 
@@ -854,7 +1089,7 @@ sequenceDiagram
     TE-->>App: 返回本项成功
 ```
 
-##### 原生接口适配
+#### 原生接口适配
 
 | 后端 | 文件注册和提交 | 完成与异常 |
 | --- | --- | --- |
@@ -867,7 +1102,7 @@ sequenceDiagram
 
 </details>
 
-#### UB 与 HIXL 共用的地址换算
+### UB 与 HIXL 共用的地址换算
 
 以下示例参考 `yuanrong-datasystem` 的 UB 实现（`061b6c1b5`）和 HIXL 实现（`4cef6cf78`），路径均相对该仓库根目录。示例描述接入目标及需要改造的边界。
 
@@ -954,68 +1189,3 @@ Status MapPeerMemory(const Request &req, const BufferDesc &source,
 </details>
 
 只有返回 `K_OK` 时三个输出才有效。派发前还须检查原生地址和长度字段宽度。若 B 从相同本地位置写回 A，须确认本地可读且打开段时已取得远端写权限，再将 `opcode` 改为 `WRITE`，两份描述及各自偏移保持不变。对于由 A 主动推送到 B 的读盘回填，即使用户在 B 发起 `READ`，A 上的网络步骤也是 `WRITE`。
-
-## 6. 约束与风险
-
-### 6.1 约束
-
-`Query`、`Submit`、`GetTransferStatus` 和取消均须允许并发调用。后端自行保护任务与设备上下文。每个实例独立接管和排空，不能依赖一个全局互斥锁串行调用来满足契约。只有 `Finalize` 可以阻塞至收尾结束。
-
-### 6.2 性能与资源上限
-
-**位于每一项传输的关键路径。** 登记与批次初始化可分摊，逐项能力判断、投递和完成读取会直接累积到端到端时延。
-
-| 环节 | 主要影响 | 验证方法 |
-| --- | --- | --- |
-| `Query` | 重复查找登记、打开连接或加载运行库放大候选数量的成本 | 分离登记、首次建链和稳态。命中引用时不重新探测、建链或导入 |
-| `Submit` | 合批减少投递次数，过大分组可能放大排队时延 | 逐项记录受理，分别观察原生投递数、拒绝率和批次尾时延 |
-| 进度与回收 | 慢项占用结果槽，错误地延迟归还硬件额度会阻塞其他批次 | 验证原生资源可安全归还时及时复用，已完成记录可读到 `FreeBatch`，用户长期保留句柄不占用设备额度 |
-
-### 6.3 风险与诊断
-
-| DFX 故障点 | 处理原则 | 观察与恢复 |
-| --- | --- | --- |
-| 登记准备未结束 | `K_NOT_READY` 保留原记录，重入推进同一准备。撤销时走注销 | 核对准备次数与导出属性。公共登记预算和重试边界需与段管理实现一起验证 |
-| 建链或投递失败 | 区分接管前拒绝与已接管错误。后端报告影响范围，只有执行器可以按[回退条件](TransferExecutor详细设计.md#建链失败后的自动回退)重选 | 记录实例、批次序号、原下标、阶段与底层原因。队列满直接返回，不隐式重排 |
-| 查询出错、原生超时或完成丢失 | 无法证明停止访问时继续持有引用并隔离相关资源，禁止伪造终态 | 跟踪最久未决项和排空进度，按后端的停止访问条件恢复 |
-| 排空或撤权失败 | 隔离未安全释放的实例和登记。不得销毁仍可能被回调访问的状态 | 区分 `Drain`、注销和 `Finalize` 失败，其他独立实例继续服务 |
-
-## 7. 落地步骤
-
-1. 在公共头文件实现基类、批次槽和只读访问器，以可控后端验证建批、受理、查询和排空。
-2. 逐个接入四个内存后端，复用同一组契约测试。每次分别校验只装该后端和多后端并存。
-3. 联调 SDK 和 Worker 的读写与故障恢复。存储适配沿用预留边界，单独验收。
-
-## 8. 测试方案
-
-### 8.1 单元测试（UT）
-
-以可控后端记录调用序列。覆盖非连续下标、空输出、查询重入、准备失败、重复取消、最后一项与并发读取交错。断言未接管项无完成事件，每次成功建批恰有一次配对清理。
-
-### 8.2 集成与系统测试（IT / ST）
-
-| 用例 | 激励 | 断言 |
-| --- | --- | --- |
-| IT1 / UC1 | 登记、首次访问、重复访问，再注销 | 原生记录按描述复用，普通命中不重复导入，撤权后不能建立新访问 |
-| IT2 / UC2 | 同一批出现拒绝及乱序完成 | 逐项状态关联原下标，未接管项无原生访问 |
-| IT3 / UC3 | 两实例并发启动，在途期间关闭其中之一 | 初始化失败和停机只影响所属实例，退出顺序可验证 |
-
-#### 后端契约
-
-1. A 登记本机 `StorageAllocator` 管理的远端命名空间窗口，存储端不运行 TE。验证从该实例已写入的区间回读到可 DMA 的 DDR。分别验证 HBM 直达、中转和未提供中转区且无法直达的错误。只注册一个内存回环实现和一个文件实现，分别验证内存读写、同段不同文件同偏移、不同提供方使用相同成员号以及非零授权起点。
-2. 同批三项分别返回 `K_OK`、`K_TRY_AGAIN` 和 `K_NOT_SUPPORTED`。首项可重复查询且只结算一次。第二项直接报告 `K_TRY_AGAIN`，不查询其他后端，也不进入后台重试队列。第三项按能力继续选择其他路径。重复查询和前一实例的迟到快照不得改变当前结果。
-3. 验证完成乱序、短读、未知写入结果、取消后原操作成功、取消不受支持、单项超时与迟到完成。任何时候都不能提前注销仍被使用的资源。
-4. 验证直达路径在覆盖全部区间时才可选中。宿主已提供可用内存时，文件到 DRAM 的后端可与设备拷贝后端组合，向应用返回一项结果。
-5. 验证启动失败、设备移除和查询故障。让两个后端各保留一个在途操作，确认两者均收到 `Drain()` 且宿主无需等待。令 `GetTransferStatus` 成功返回空结果，验证 TE 未提前注销。收齐终态、调用 `FreeBatch` 并完成注销后，阻塞其中一个后端的 `Transport::Finalize()`，确认另一后端可独立退出。分别注入排空启动失败、注销未完成、后端退出报错和驱动卡住，核对故障报告、资源保活及无重复清理。
-6. 对同一组内存或文件描述改变偏移和长度，验证后端在 `Query` 中检查完整范围及内部尾片。模拟 64 MiB 的内存写入，单条设备命令上限为 16 MiB。后端可内部拆分时，验证执行器只提交一个操作且只收到一条完成记录。后端无法处理尾片时，确认 `Query` 返回 `K_NOT_SUPPORTED`，执行器可改选能处理完整区间的后端。两个步骤无法共用同一块缓冲时，禁止直接串联。
-7. 慢注册期间其他请求仍能收取终态。同一后端记录的重复注册保持幂等，放弃时可撤销。两个缓冲共享物理登记时可独立注销。资源注册成功后改变连接代次，验证旧连接不执行新访问。
-8. 纯内存后端沿用文件接口默认实现。文件后端用一块 HBM 交替访问两个文件，验证一个文件注销或注册失败不影响其他记录。
-9. 验证空批次整体拒绝、整批逐项拒绝、部分受理和查询失败。复用输出容器时不遗留上次的结果，逐项受理错误和完成错误均保留原因。
-10. 固定调用方、TE 调度代码、文件读取和设备拷贝后端。在 A 实例验证经 DRAM 中转，在 B 实例初始化时额外选择直读后端。对两个实例提交相同的对齐和未对齐读取。核对 B 在路径不适用时按策略回退或拒绝。另令 B 的直读后端启动失败，确认 B 初始化失败，已就绪的 A 仍能使用原路径。
-11. 同一批并发首次选中同一实例，只调用一次 `AllocateBatch`。注入初始化失败，验证无 Submit 或 FreeBatch，其他实例继续执行。成功后全拒绝仍须调用一次 FreeBatch。
-12. 提交稀疏下标，复核 `GetRequest` 返回的引用、登记版本和 `GetDeadline` 的截止点。模拟旧路径失败后的追加提交，验证不重新建批、不重置预算、不复用已封口投递组。
-13. 模拟终态已经被读取时仍有一个并发查询或取消尚未退出。检查 TE 延后调用 `FreeBatch` 且只调用一次。保留用户句柄、提前销毁句柄、无人等待三种场景均不得延长后端资源占用。
-
-### 8.3 性能与恢复验证
-
-在同一负载下分别记录冷启动、首次访问和稳态结果。按后端核对投递数、在途额与完成数，再看端到端平均时延、P99、P99.99 和 PMax。故障后重复访问验证旧凭据、旧连接或迟到回调不会干扰新请求。各后端的第 8 章给出协议专属断言。
