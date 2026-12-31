@@ -325,14 +325,18 @@ P2P 和 EMBEDDED 二选一。宿主可以提前取得编码并在授权有效时
 | `CallState` | `WAITING` 等待中，`FINISHED` 已交付成功或失败，`ABANDONED` 本轮已放弃 | 只能从等待态进入一种终态。迟到结果不能让调用重新生效 |
 
 ```cpp
+/** @brief Track whether the caller is waiting, completed the call or abandoned it. */
 enum class CallState { WAITING, FINISHED, ABANDONED };
 
+/**
+ * @brief Keep a control request and its completion state alive across a caller timeout.
+ */
 struct ControlCall {
     std::string peer;
     std::chrono::steady_clock::time_point deadline;
-    SegmentDescProvider provider;  // Empty for a P2P call.
-    std::string payload;           // Written by the producer alone.
-    Status result;                 // Read only after FINISHED.
+    SegmentDescProvider provider;  /**< Empty for a P2P call. */
+    std::string payload;           /**< Written by the producer alone. */
+    Status result;                 /**< Read only after FINISHED. */
     std::mutex mutex;
     std::condition_variable ready;
     CallState state = CallState::WAITING;
@@ -360,17 +364,28 @@ struct ControlCall {
 以下是 `control_plane/` 内部的协作接口。控制模式、回调和本地导出入口由 TE 在组装实例时提供。宿主通过第 5 章的 TE 接口完成配置。
 
 ```cpp
+/**
+ * @brief Obtain peer snapshots through the configured P2P service or host callback.
+ */
 class ControlPlane {
 public:
-    /// @return K_OK if the selected control channel is ready, or the startup error.
+    /**
+     * @brief Start the configured control channel.
+     * @return K_OK if the selected control channel is ready, or the startup error.
+     */
     Status Start();
 
-    /// @param[in] peer Provider address or opaque authenticated host key.
-    /// @param[out] out Full encoded snapshot, valid only on success.
-    /// @return K_OK on delivery, the original exchange error, or a control timeout.
+    /**
+     * @brief Fetch an authorized segment snapshot through the active control channel.
+     * @param[in] peer Provider address or opaque authenticated host key.
+     * @param[out] out Full encoded snapshot, valid only on success.
+     * @return K_OK on delivery, the original exchange error, or a control timeout.
+     */
     Status Fetch(const std::string &peer, std::string &out);
 
-    /// Stop admission and detach pending calls from engine-owned state.
+    /**
+     * @brief Stop admission and detach pending calls from engine-owned state.
+     */
     void Stop();
 };
 ```
@@ -394,18 +409,24 @@ public:
 应用直接使用 [TE 的 C++ 接口](详细设计.md#transferengine-公开声明)。公开的 `SegmentDescProvider` 来自 `datasystem::v2`，输入是未经改写的 `peer` 和剩余微秒数，最后一个参数接收完整编码。
 
 ```cpp
-/// @param[in,out] te Engine constructed in EMBEDDED mode, not yet initialized.
-/// @param[in] provider Host callback safe for concurrent calls.
-/// @return Initialization status of this engine.
+/**
+ * @brief Configure the host callback and initialize an embedded engine.
+ * @param[in,out] te Engine constructed in EMBEDDED mode, not yet initialized.
+ * @param[in] provider Host callback safe for concurrent calls.
+ * @return Initialization status of this engine.
+ */
 Status StartEmbedded(TransferEngine &te, const SegmentDescProvider &provider)
 {
     te.SetSegmentDescProvider(provider);
     return te.Initialize();
 }
 
-/// @param[in,out] te Initialized provider engine with published registrations.
-/// @param[out] out Complete snapshot for delivery through the authenticated host session.
-/// @return Original export status. Ignore the output on failure.
+/**
+ * @brief Export the local segment for an authorized host session.
+ * @param[in,out] te Initialized provider engine with published registrations.
+ * @param[out] out Complete snapshot for delivery through the authenticated host session.
+ * @return Original export status. Ignore the output on failure.
+ */
 Status ExportForSession(TransferEngine &te, std::string &out)
 {
     return te.ExportSegmentDesc(out);
@@ -420,14 +441,17 @@ Status ExportForSession(TransferEngine &te, std::string &out)
 <summary>读取应用已取得的发布地址 · C++</summary>
 
 ```cpp
-/// @param[in,out] te Initialized engine.
-/// @param[in] peer Provider control address from GetLocalAddress().
-/// @param[in] address Published start address for this read.
-/// @param[in] bytes Number of bytes authorized for the read.
-/// @param[out] dst Writable local destination. Consume only after a successful read.
-/// @param[out] segment Caller-owned handle if opening succeeds.
-/// @param[out] result Empty on open failure, otherwise the transfer result.
-/// @return Open status. The caller must check the transfer result separately.
+/**
+ * @brief Open the peer segment and synchronously read an authorized range.
+ * @param[in,out] te Initialized engine.
+ * @param[in] peer Provider control address from GetLocalAddress().
+ * @param[in] address Published start address for this read.
+ * @param[in] bytes Number of bytes authorized for the read.
+ * @param[out] dst Writable local destination. Consume only after a successful read.
+ * @param[out] segment Caller-owned handle if opening succeeds.
+ * @param[out] result Empty on open failure, otherwise the transfer result.
+ * @return Open status. The caller must check the transfer result separately.
+ */
 Status OpenAndRead(TransferEngine &te, const std::string &peer,
                    uint64_t address, size_t bytes, void *dst,
                    SegmentID &segment, std::optional<TransferResult> &result)

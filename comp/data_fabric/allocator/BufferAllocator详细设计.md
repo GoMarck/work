@@ -299,23 +299,33 @@ flowchart TB
 以下 C++17 类型定义放在双方共用的头文件中，位于 `datasystem::v2` 命名空间。
 
 ```cpp
+/**
+ * @brief Describe all native blocks in one allocator registration without transferring ownership.
+ */
 struct MemoryDesc {
+    /** @brief Identify the memory medium independently of the allocator or transport. */
     enum class Kind { DRAM, HBM };
 
+    /**
+     * @brief Identify the backing object and offset of a local shared-memory mapping.
+     */
     struct SharedMapping {
-        int fd;           // Borrowed descriptor in the allocating process.
-        uint64_t offset;  // Byte offset of addr in the shared object.
+        int fd;           /**< Borrowed descriptor in the allocating process. */
+        uint64_t offset;  /**< Byte offset of addr in the shared object. */
     };
 
+    /**
+     * @brief Describe a single contiguous memory range and its known placement.
+     */
     struct Block {
-        void *addr;       // Base address of the native block.
-        size_t size;      // Contiguous byte count starting at addr.
-        Kind kind;        // Physical memory type.
-        std::optional<int32_t> deviceId = std::nullopt;  // Allocation device, if applicable.
-        std::optional<SharedMapping> shm = std::nullopt; // Shared mapping, if available.
+        void *addr;       /**< Base address of the native block. */
+        size_t size;      /**< Contiguous byte count starting at addr. */
+        Kind kind;        /**< Physical memory type. */
+        std::optional<int32_t> deviceId = std::nullopt;  /**< Allocation device, if applicable. */
+        std::optional<SharedMapping> shm = std::nullopt; /**< Shared mapping, if available. */
     };
 
-    std::vector<Block> blocks;  // All initialized native blocks of this allocator.
+    std::vector<Block> blocks;  /**< All initialized native blocks of this allocator. */
 };
 ```
 
@@ -364,10 +374,17 @@ struct MemoryDesc {
 #### BufferAllocator 接口
 
 ```cpp
+/**
+ * @brief Manage local memory blocks. The caller keeps allocations alive through the last access.
+ */
 class BufferAllocator {
 public:
+    /** @brief Choose the native source of memory for this allocator. */
     enum class Type { SHM, FABRIC_MEMORY, DEVICE };
 
+    /**
+     * @brief Destroy the allocator after all allocations and registrations have been released.
+     */
     virtual ~BufferAllocator() = default;
 
     /**
@@ -381,18 +398,24 @@ public:
     static Status Create(Type type, uint64_t capacity, const std::string &extraArgs,
                          std::unique_ptr<BufferAllocator> &out);
 
-    /// @brief Describe the initialized native blocks without allocating object space.
-    /// @return A snapshot of all initialized blocks and their known attributes.
+    /**
+     * @brief Describe the initialized native blocks without allocating object space.
+     * @return A snapshot of all initialized blocks and their known attributes.
+     */
     virtual MemoryDesc Describe() const = 0;
 
-    /// @brief Allocate one contiguous range from an initialized block.
-    /// @param[in] size Positive number of requested bytes.
-    /// @return The allocation base, or nullptr for zero size or insufficient contiguous space.
+    /**
+     * @brief Allocate one contiguous range from an initialized block.
+     * @param[in] size Positive number of requested bytes.
+     * @return The allocation base, or nullptr for zero size or insufficient contiguous space.
+     */
     virtual void *Allocate(size_t size) = 0;
 
-    /// @brief Return a live allocation to the issuing allocator.
-    /// @param[in] addr Original allocation base. A null pointer is a no-op.
-    /// @pre All uses have ended. Return each allocation exactly once.
+    /**
+     * @brief Return a live allocation to the issuing allocator.
+     * @param[in] addr Original allocation base. A null pointer is a no-op.
+     * @pre All uses have ended. Return each allocation exactly once.
+     */
     virtual void Free(void *addr) = 0;
 };
 ```
@@ -406,11 +429,13 @@ public:
 下面的示例在 Worker 初始化时在大块就绪后按块建立映射索引。它使用已创建的 `BufferAllocator` 实例，`InitAndRegister` 是宿主侧辅助函数。回调只在初始化阶段运行，返回 `Status`。某一块初始化失败时，宿主清理已完成的初始化工作，整批不登记。应用须在登记前完成所需的设备同步。遍历大块不授予覆盖池内元数据或在用对象的权限。
 
 ```cpp
-/// @brief Prepare each native block before registering the full snapshot.
-/// @param[in] te Initialized engine that will own the registration.
-/// @param[in] memory Allocator holding the native blocks.
-/// @param[in] initBlock Host callback invoked once per block until an error occurs.
-/// @return The first preparation error or the batch registration status.
+/**
+ * @brief Prepare each native block before registering the full snapshot.
+ * @param[in] te Initialized engine that will own the registration.
+ * @param[in] memory Allocator holding the native blocks.
+ * @param[in] initBlock Host callback invoked once per block until an error occurs.
+ * @return The first preparation error or the batch registration status.
+ */
 template <typename InitBlock>
 Status InitAndRegister(TransferEngine &te, const BufferAllocator &memory,
                        InitBlock &initBlock)

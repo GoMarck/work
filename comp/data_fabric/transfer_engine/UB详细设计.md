@@ -402,19 +402,25 @@ flowchart LR
 以下为 `UrmaManager` 内部复用的签名。`AcquireSendLaneFromConnection` 在工作线程调用。原生目标指针借用连接持有的设备对象，访问结束前须保活连接。`CheckCompletionRecordStatus` 的数组来自一次设备批量收割。
 
 ```cpp
-/// @param[in] connection Ready connection retained for the entire operation.
-/// @param[out] jetty Acquired local send Jetty on success.
-/// @param[out] targetJetty Borrowed remote target owned by the connection.
-/// @return OK if both ends are usable, otherwise the provider error.
+/**
+ * @brief Acquire the local and remote Jetty handles for one live connection.
+ * @param[in] connection Ready connection retained for the entire operation.
+ * @param[out] jetty Acquired local send Jetty on success.
+ * @param[out] targetJetty Borrowed remote target owned by the connection.
+ * @return OK if both ends are usable, otherwise the provider error.
+ */
 Status AcquireSendLaneFromConnection(const std::shared_ptr<UrmaConnection> &connection,
                                     std::shared_ptr<UrmaJetty> &jetty,
                                     urma_target_jetty_t *&targetJetty);
 
-/// @param[in] completeRecords Native completion records valid for this call.
-/// @param[in] count Number of records in the array.
-/// @param[out] successCompletedReqs Native IDs with successful completions.
-/// @param[out] failedCompletedReqs Mapping of failed native IDs to provider errors.
-/// @return Status of record processing, independent of each WR result.
+/**
+ * @brief Classify native completions by work request and retain individual errors.
+ * @param[in] completeRecords Native completion records valid for this call.
+ * @param[in] count Number of records in the array.
+ * @param[out] successCompletedReqs Native IDs with successful completions.
+ * @param[out] failedCompletedReqs Mapping of failed native IDs to provider errors.
+ * @return Status of record processing, independent of each WR result.
+ */
 Status CheckCompletionRecordStatus(urma_cr_t completeRecords[], int count,
                                   std::unordered_set<uint64_t> &successCompletedReqs,
                                   std::unordered_map<uint64_t, int> &failedCompletedReqs);
@@ -463,11 +469,14 @@ Status CheckCompletionRecordStatus(urma_cr_t completeRecords[], int count,
 **调用示例。** 提供方已登记并授权写入 64 KiB，发起方发送区已登记，`peer` 是发起方打开段取得的句柄。请求字段中不指定协议。
 
 ```cpp
-/// @param[in] te Initialized engine with an open peer segment.
-/// @param[in] peer Segment holding the writable destination.
-/// @param[in] source Registered local buffer covering 64 KiB.
-/// @param[in] address Published start of the writable target.
-/// @return The submission error or the final status of the single write.
+/**
+ * @brief Submit a 64 KiB write and wait for the terminal result.
+ * @param[in] te Initialized engine with an open peer segment.
+ * @param[in] peer Segment holding the writable destination.
+ * @param[in] source Registered local buffer covering 64 KiB.
+ * @param[in] address Published start of the writable target.
+ * @return The submission error or the final status of the single write.
+ */
 Status WriteBlock(TransferEngine &te, SegmentID peer, void *source, uint64_t address)
 {
     Request req{Request::OpCode::WRITE, source, peer, address, 64 * 1024};

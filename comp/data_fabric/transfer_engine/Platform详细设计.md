@@ -238,26 +238,35 @@ flowchart LR
 | `NumaHints` | 每份主机登记的只读压缩结果，随最后一个描述引用退出 |
 
 ```cpp
+/**
+ * @brief Identify the borrowed local range and the platform facts that still need verification.
+ */
 struct ProbeInput {
-    void *addr;                         // Borrowed local base.
-    size_t size;                        // Nonzero byte count.
+    void *addr;                         /**< Borrowed local base. */
+    size_t size;                        /**< Nonzero byte count. */
     std::optional<MemoryDesc::Kind> kind;
     std::optional<int32_t> deviceId;
     std::optional<MemoryDesc::SharedMapping> shm;
-    bool needDevice, needMapping, needNuma; // Probe only the requested properties.
+    bool needDevice, needMapping, needNuma; /**< Probe only the requested properties. */
 };
 
+/**
+ * @brief Describe a run of bytes with one NUMA hint or an unknown placement.
+ */
 struct NumaRange {
-    uint64_t bytes;                     // Length in ascending address order.
-    std::optional<int32_t> node;        // Unknown is distinct from node zero.
+    uint64_t bytes;                     /**< Length in ascending address order. */
+    std::optional<int32_t> node;        /**< Unknown is distinct from node zero. */
 };
 
+/**
+ * @brief Return only the platform attributes established for the requested range.
+ */
 struct ProbeResult {
-    std::string domain;                 // Local address domain, if established.
+    std::string domain;                 /**< Local address domain, if established. */
     std::optional<MemoryDesc::Kind> kind;
     std::optional<int32_t> deviceId;
     std::optional<MemoryDesc::SharedMapping> shm;
-    std::vector<NumaRange> ranges;      // Empty when no host hint is available.
+    std::vector<NumaRange> ranges;      /**< Empty when no host hint is available. */
 };
 ```
 
@@ -268,17 +277,27 @@ struct ProbeResult {
 `NumaHints` 是 TE 内部类型。`Build` 在结果发布前完成，`Lookup` 可由多个执行线程并发调用。
 
 ```cpp
+/**
+ * @brief Build a lookup table at registration and serve placement hints during route selection.
+ */
 class NumaHints {
 public:
-    /// @param[in] size Registered block length in bytes.
-    /// @param[in] ranges Ordered nonempty ranges covering the entire block.
-    /// @return K_OK on success or a validation or allocation error.
+    /**
+     * @brief Build the NUMA lookup table for one registered block.
+     * @param[in] size Registered block length in bytes.
+     * @param[in] ranges Ordered nonempty ranges covering the entire block.
+     * @return K_OK on success or a validation or allocation error.
+     */
     Status Build(uint64_t size, const std::vector<NumaRange> &ranges);
 
-    /// @param[in] offset Byte offset from the registered base.
-    /// @param[in] bytes Length of the operation in bytes.
-    /// @return Node of the selected bucket, or no hint.
+    /**
+     * @brief Look up the NUMA hint for a validated byte range.
+     * @param[in] offset Byte offset from the registered base.
+     * @param[in] bytes Length of the operation in bytes.
+     * @return Node of the selected bucket, or no hint.
+     */
     std::optional<int32_t> Lookup(uint64_t offset, uint64_t bytes) const;
+
 private:
     uint64_t size_ = 0;
     std::vector<NumaRange> buckets_;
@@ -300,13 +319,22 @@ private:
 `SegmentManager` 在登记阶段同步调用内部扩展接口，允许同一平台实例并发处理不同块。应用只使用 [TE 内存登记入口](详细设计.md#transferengine-公开声明)。
 
 ```cpp
+/**
+ * @brief Implement platform-specific probing without taking ownership of external memory.
+ */
 class Platform {
 public:
+    /**
+     * @brief Release probe state after the last probe returns. The caller owns the probed ranges.
+     */
     virtual ~Platform() = default;
 
-    /// @param[in] input Borrowed local range, known attributes and requested facts.
-    /// @param[out] out Confirmed attributes only, valid on success.
-    /// @return K_OK, K_NOT_SUPPORTED if inapplicable, or the original probe error.
+    /**
+     * @brief Probe the requested attributes of a local range without taking ownership.
+     * @param[in] input Borrowed local range, known attributes and requested facts.
+     * @param[out] out Confirmed attributes only, valid on success.
+     * @return K_OK, K_NOT_SUPPORTED if inapplicable, or the original probe error.
+     */
     virtual Status Probe(const ProbeInput &input, ProbeResult &out) const = 0;
 };
 ```

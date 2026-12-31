@@ -328,19 +328,28 @@ flowchart LR
 下列私有方法用于说明一次就绪事件如何推进。具体缓冲布局由实现决定。
 
 ```cpp
-/// @param[in,out] connection Live connection owned by the event loop.
-/// @param[out] frame Validated header of the current message on success.
-/// @return K_OK for a complete header, K_NOT_READY if no input is available, or an error.
+/**
+ * @brief Read and validate the next TCP message header without blocking.
+ * @param[in,out] connection Live connection owned by the event loop.
+ * @param[out] frame Validated header of the current message on success.
+ * @return K_OK for a complete header, K_NOT_READY if no input is available, or an error.
+ */
 Status ReadHeader(TcpConnection &connection, TcpFrame &frame);
 
-/// @param[in] frame Validated request header for the authenticated connection.
-/// @param[out] out Local region pinned for this operation on success.
-/// @return K_OK or the specific generation, permission or range error.
+/**
+ * @brief Validate the access request and pin the target region.
+ * @param[in] frame Validated request header for the authenticated connection.
+ * @param[out] out Local region pinned for this operation on success.
+ * @return K_OK or the specific generation, permission or range error.
+ */
 Status AcquireRegion(const TcpFrame &frame, std::shared_ptr<TcpRegion> &out);
 
-/// @param[in,out] task Owned operation whose cursor is advanced by this event.
-/// @param[in,out] connection Connection whose I/O state is updated.
-/// @return K_OK for local progress, K_NOT_READY if blocked, or an I/O error.
+/**
+ * @brief Advance one TCP operation using the current connection event.
+ * @param[in,out] task Owned operation whose cursor is advanced by this event.
+ * @param[in,out] connection Connection whose I/O state is updated.
+ * @return K_OK for local progress, K_NOT_READY if blocked, or an I/O error.
+ */
 Status Advance(TcpTask &task, TcpConnection &connection);
 ```
 

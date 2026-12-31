@@ -3,12 +3,18 @@
 
 // Package-private ABI. This header has no target runtime or device SDK dependencies.
 namespace datasystem::plugin {
+
+/**
+ * @brief Carry up to 128 discovery bytes interpreted by the module that defines the plugin interface.
+ */
 struct Metadata {
     unsigned char size = 0;
     unsigned char data[128]{};
 };
 
-// Only this pointer-free record is read by the build tool. Never dump Descriptor to disk.
+/**
+ * @brief Describe the plugin in a fixed, pointer-free layout for the package index generator.
+ */
 struct Record {
     unsigned char magic[4] = {'D', 'S', 'P', 1};
     char interfaceId[64]{};
@@ -17,17 +23,32 @@ struct Record {
 };
 static_assert(sizeof(Record) == 256 && alignof(Record) == 1);
 
-// The host supplies one permanent forwarding function, never a user's callback.
+/**
+ * @brief Forward a log record to the permanent host entry point.
+ * @param[in] severity Numeric severity defined by the host.
+ * @param[in] file Source file name, valid for this call.
+ * @param[in] line Source line number.
+ * @param[in] message Borrowed message bytes, valid for this call.
+ * @param[in] length Number of valid bytes in message.
+ */
 using LogSink = void (*)(int severity, const char *file, int line, const char *message,
                          decltype(sizeof(0)) length) noexcept;
 
+/**
+ * @brief Expose static binding slots to the host. Validate the record and build ID before using the slots.
+ */
 struct Descriptor {
     unsigned int size;
     const char *buildId;
     const Record *record;
-    LogSink *logSlot;         // Set once before publishing the factory.
-    const void *creatorSlot;  // Address of a static F::Creator object, not a code address.
+    LogSink *logSlot;         /**< Set once before publishing the factory. */
+    const void *creatorSlot;  /**< Address of a static F::Creator object, not a code address. */
 };
+
+/**
+ * @brief Resolve the versioned plugin entry point without starting a device runtime.
+ * @return A static descriptor to validate before binding the factory.
+ */
 using Entry = const Descriptor *(*)() noexcept;
 
 namespace detail {
@@ -84,6 +105,15 @@ constexpr Record Describe(const char (&id)[I], const char (&name)[N], Metadata m
     }
 #define DS_DETAIL_EXPORT3(F, Name, Impl) DS_DETAIL_EXPORT4(F, Name, Impl, ::datasystem::plugin::Metadata{})
 #define DS_DETAIL_PICK(_1, _2, _3, _4, Macro, ...) Macro
+
+/**
+ * @brief Export exactly one implementation from this shared library.
+ * @param[in] ... Factory type, implementation name, concrete class and optional discovery metadata.
+ * @note Use a string literal for the name. The build supplies DS_PLUGIN_BUILD_ID.
+ * @code
+ * DS_EXPORT_PLUGIN(BufferAllocatorFactory, "shm", ShmAllocator);
+ * @endcode
+ */
 #define DS_EXPORT_PLUGIN(...) \
     DS_DETAIL_PICK(__VA_ARGS__, DS_DETAIL_EXPORT4, DS_DETAIL_EXPORT3, unused)(__VA_ARGS__)
 

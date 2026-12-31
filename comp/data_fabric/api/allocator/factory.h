@@ -13,13 +13,20 @@
 
 namespace datasystem::v2 {
 
-// Allocator implementations share an initialization convention, not a public base class.
+/**
+ * @brief Initialize a concrete allocator before transferring ownership to the caller.
+ * @tparam Product Public allocator interface implemented by the plugin.
+ */
 template<class Product>
 struct AllocatorFactory : plugin::PluginFactory<Product, uint64_t, const std::string &> {
-    /// @param[in] capacity Byte limit, interpreted by the selected allocator.
-    /// @param[in] extraArgs JSON object passed unchanged to Initialize.
-    /// @param[out] out Empty temporary. A failed instance is destroyed before return.
-    /// @return Original initialization status.
+    /**
+     * @brief Create an allocator and publish it only after initialization succeeds.
+     * @tparam Impl Concrete allocator with a default constructor and an Initialize method.
+     * @param[in] capacity Byte limit, interpreted by the selected allocator.
+     * @param[in] extraArgs JSON object passed unchanged to Initialize.
+     * @param[out] out Empty temporary. A failed instance is destroyed before return.
+     * @return Original initialization status.
+     */
     template<class Impl>
     static Status Construct(uint64_t capacity, const std::string &extraArgs, std::unique_ptr<Product> &out)
     {
@@ -32,10 +39,16 @@ struct AllocatorFactory : plugin::PluginFactory<Product, uint64_t, const std::st
     }
 };
 
+/**
+ * @brief Create an initialized memory allocator for the requested capacity.
+ */
 struct BufferAllocatorFactory : AllocatorFactory<BufferAllocator> {
     static constexpr char id[] = "datasystem.buffer_allocator/1";
 };
 
+/**
+ * @brief Create or recover the selected storage allocator before handing it to the caller.
+ */
 struct StorageAllocatorFactory : AllocatorFactory<StorageAllocator> {
     static constexpr char id[] = "datasystem.storage_allocator/1";
 };

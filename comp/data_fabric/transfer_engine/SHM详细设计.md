@@ -290,14 +290,20 @@ flowchart LR
 后端通过以下内部函数推进已受理任务。`Submit` 返回前复制必要字段，不保留请求容器或输出引用。
 
 ```cpp
-/// @param[in] task Accepted task with the authorized target and deadline.
-/// @param[out] out Live mapping reference, valid only on success.
-/// @return K_OK, K_NOT_READY during setup, or the original mapping error.
+/**
+ * @brief Acquire the local mapping needed for the requested shared-memory copy.
+ * @param[in] task Accepted task with the authorized target and deadline.
+ * @param[out] out Live mapping reference, valid only on success.
+ * @return K_OK, K_NOT_READY during setup, or the original mapping error.
+ */
 Status AcquireMapping(const ShmTask &task, std::shared_ptr<ShmMapping> &out);
 
-/// @param[in] task Operation with a checked direction and byte range.
-/// @param[in] mapping Pinned mapping valid for the duration of the copy.
-/// @return Terminal result after all access has stopped.
+/**
+ * @brief Copy the validated range while holding the shared mapping.
+ * @param[in] task Operation with a checked direction and byte range.
+ * @param[in] mapping Pinned mapping valid for the duration of the copy.
+ * @return Terminal result after all access has stopped.
+ */
 Completion Copy(const ShmTask &task, const ShmMapping &mapping);
 ```
 

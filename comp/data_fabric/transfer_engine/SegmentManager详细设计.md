@@ -444,27 +444,37 @@ flowchart LR
 以下给出内存路径的内部字段。`SegmentSnapshot` 表示本进程使用的只读视图。跨进程只发送[控制面约定的可导出字段](ControlPlane详细设计.md#快照内容与验证)，不会发送智能指针、进程句柄或内部索引。
 
 ```cpp
+/** @brief Track registration readiness, revocation and isolation while access drains. */
 enum class RegistrationState { PREPARING, READY, REVOKING, ISOLATED };
 
+/**
+ * @brief Track the permissions and cleanup state of one local registration batch.
+ * @note Keep the original batch identity and each backend's cleanup progress until revocation completes.
+ */
 struct LocalRegistration {
     RegistrationState state;
-    Permission mode;                 // Upper bound on peer access.
+    Permission mode;                 /**< Upper bound on peer access. */
     std::vector<std::shared_ptr<const BufferDesc>> blocks;
-    // The manager keeps the original batch identity and per-backend cleanup progress.
 };
 
+/**
+ * @brief Hold the immutable resources and version of one published peer segment.
+ * @note Storage entries keep their original indices and effective permissions.
+ */
 struct SegmentSnapshot {
-    std::string instanceId;           // Provider identity, distinct across engine instances.
+    std::string instanceId;           /**< Provider identity, distinct across engine instances. */
     uint64_t version;
     std::vector<std::shared_ptr<const BufferDesc>> buffers;
-    // Storage entries keep their original indices and effective permissions.
 };
 
+/**
+ * @brief Track open references and the latest accepted snapshot for one peer.
+ */
 struct PeerSegment {
     SegmentID id;
     std::string peer;
     size_t opens;
-    uint64_t queryEpoch;              // Local refresh round, never exported.
+    uint64_t queryEpoch;              /**< Local refresh round, never exported. */
     std::shared_ptr<const SegmentSnapshot> current;
 };
 ```
@@ -523,54 +533,87 @@ struct PeerSegment {
 以下是 `core/` 内部的主要调用签名。[TE 入口](详细设计.md#transferengine-公开声明)填入缺省权限，向本模块显式传递 `mode`。内部接口不对应用另设入口。
 
 ```cpp
+/**
+ * @brief Publish registrations and resolve authorized request ranges for one engine.
+ */
 class SegmentManager {
 public:
-    /// @param[in] desc Complete allocator snapshot retained by the caller.
-    /// @param[in] mode Maximum peer access for this batch.
-    /// @return OK after atomic publication or the original error after rollback or isolation.
+    /**
+     * @brief Prepare and publish all blocks in one allocator snapshot.
+     * @param[in] desc Complete allocator snapshot retained by the caller.
+     * @param[in] mode Maximum peer access for this batch.
+     * @return OK after atomic publication or the original error after rollback or isolation.
+     */
     Status RegisterMemory(const MemoryDesc &desc, Permission mode);
 
-    /// @param[in] desc Original batch or its unchanged equivalent.
-    /// @return OK after revocation, K_NOT_READY while draining, or a validation error.
+    /**
+     * @brief Drain and remove the original allocator registration without freeing its memory.
+     * @param[in] desc Original batch or its unchanged equivalent.
+     * @return OK after revocation, K_NOT_READY while draining, or a validation error.
+     */
     Status UnregisterMemory(const MemoryDesc &desc);
 
-    /// @param[in] ranges External address and byte count pairs in one batch.
-    /// @param[in] mode Peer access limit for all ranges.
-    /// @return OK after every range is published, or the registration error.
+    /**
+     * @brief Probe and register external memory ranges as a single batch.
+     * @param[in] ranges External address and byte count pairs in one batch.
+     * @param[in] mode Peer access limit for all ranges.
+     * @return OK after every range is published, or the registration error.
+     */
     Status RegisterMemory(const std::vector<std::pair<void *, size_t>> &ranges,
                           Permission mode);
 
-    /// @param[in] ranges All original ranges of the same registration.
-    /// @return OK when drained, K_NOT_READY while busy, or a validation error.
+    /**
+     * @brief Drain and remove the complete external range registration.
+     * @param[in] ranges All original ranges of the same registration.
+     * @return OK when drained, K_NOT_READY while busy, or a validation error.
+     */
     Status UnregisterMemory(const std::vector<std::pair<void *, size_t>> &ranges);
 
-    /// @param[in] desc Immutable snapshot of the storage instance.
-    /// @param[in] mode Peer access limit subject to member restrictions.
-    /// @return OK for a new or identical registration, or an error on conflict.
+    /**
+     * @brief Publish the storage members and permissions of one allocator instance.
+     * @param[in] desc Immutable snapshot of the storage instance.
+     * @param[in] mode Peer access limit subject to member restrictions.
+     * @return OK for a new or identical registration, or an error on conflict.
+     */
     Status RegisterStorage(const StorageDesc &desc, Permission mode);
 
-    /// @param[in] desc Original snapshot or its unchanged equivalent.
-    /// @return OK after revocation, K_NOT_READY while draining, or an error.
+    /**
+     * @brief Drain and remove the storage registration without freeing its allocations.
+     * @param[in] desc Original snapshot or its unchanged equivalent.
+     * @return OK after revocation, K_NOT_READY while draining, or an error.
+     */
     Status UnregisterStorage(const StorageDesc &desc);
 
-    /// @param[in] peer Provider key resolved through the selected control channel.
-    /// @param[out] out Local handle valid only on success.
-    /// @return OK with one more open reference or an exchange or validation error.
+    /**
+     * @brief Open a peer snapshot without establishing a data connection.
+     * @param[in] peer Provider key resolved through the selected control channel.
+     * @param[out] out Local handle valid only on success.
+     * @return OK with one more open reference or an exchange or validation error.
+     */
     Status OpenSegment(const std::string &peer, SegmentID &out);
 
-    /// @param[in] segment Local peer handle owned by this engine.
-    /// @return OK after releasing one open reference or K_NOT_READY if the last is busy.
+    /**
+     * @brief Release one open reference to the peer segment.
+     * @param[in] segment Local peer handle owned by this engine.
+     * @return OK after releasing one open reference or K_NOT_READY if the last is busy.
+     */
     Status CloseSegment(SegmentID segment);
 
-    /// @param[out] out Full encoded local snapshot on success.
-    /// @return OK if export succeeded or the original encoding error.
+    /**
+     * @brief Encode the current local segment for the control plane.
+     * @param[out] out Full encoded local snapshot on success.
+     * @return OK if export succeeded or the original encoding error.
+     */
     Status ExportSegmentDesc(std::string &out) const;
 
-    /// @param[in] request One original memory request with a validated byte range.
-    /// @param[out] source Local access reference, empty for unregistered host memory.
-    /// @param[out] target Required access reference on success.
-    /// @param[out] refresh True only if the caller must await a shared refresh.
-    /// @return OK with both ranges checked or an item-specific status.
+    /**
+     * @brief Resolve the local and target ranges or request a shared snapshot refresh.
+     * @param[in] request One original memory request with a validated byte range.
+     * @param[out] source Local access reference, empty for unregistered host memory.
+     * @param[out] target Required access reference on success.
+     * @param[out] refresh True only if the caller must await a shared refresh.
+     * @return OK with both ranges checked or an item-specific status.
+     */
     Status ResolveMemory(const Request &request,
                          std::shared_ptr<const BufferDesc> &source,
                          std::shared_ptr<const BufferDesc> &target,
@@ -608,13 +651,16 @@ public:
 调用方已经打开源段并核对授权，`dst` 指向尚未登记的可写内存。示例复用[批量提交与等待示例](详细设计.md#批量提交与等待示例)中的 `ReadIntoBuffer`。频繁传输时，登记和注销可以移到循环之外。
 
 ```cpp
-/// @param[in] te Ready local engine.
-/// @param[in] segment Open segment of the provider.
-/// @param[in] address Authorized remote source address.
-/// @param[in] dst Unregistered local destination, valid through unregistration.
-/// @param[in] size Number of bytes to register and read.
-/// @param[out] result Empty on registration failure, otherwise the transfer result.
-/// @return Registration error or final unregistration status.
+/**
+ * @brief Register the destination, read the remote range and unregister the destination.
+ * @param[in] te Ready local engine.
+ * @param[in] segment Open segment of the provider.
+ * @param[in] address Authorized remote source address.
+ * @param[in] dst Unregistered local destination, valid through unregistration.
+ * @param[in] size Number of bytes to register and read.
+ * @param[out] result Empty on registration failure, otherwise the transfer result.
+ * @return Registration error or final unregistration status.
+ */
 Status RegisterAndRead(TransferEngine &te, SegmentID segment, uint64_t address,
                        void *dst, size_t size, std::optional<TransferResult> &result)
 {
@@ -639,15 +685,18 @@ Status RegisterAndRead(TransferEngine &te, SegmentID segment, uint64_t address,
 发起方已登记源内存，持有目标段的访问权。双方保持待写数据和目标区间有效。`location` 选定成员，`offset` 从文件或命名空间起点计算，`size` 为本次写入的字节数。单对象文件、容器文件和 NVMe 命名空间使用相同代码。
 
 ```cpp
-/// @param[in] te Ready local engine.
-/// @param[in] src Local source, retained until the operation stops.
-/// @param[in] segment Open segment of the provider.
-/// @param[in] location Authorized storage member.
-/// @param[in] offset Absolute byte offset within the member.
-/// @param[in] size Number of bytes to write.
-/// @param[out] batchId Local handle for the accepted batch.
-/// @param[out] requestIds Original request indices on acceptance.
-/// @return Submission status, independent of transfer completion.
+/**
+ * @brief Submit a write to the selected storage member.
+ * @param[in] te Ready local engine.
+ * @param[in] src Local source, retained until the operation stops.
+ * @param[in] segment Open segment of the provider.
+ * @param[in] location Authorized storage member.
+ * @param[in] offset Absolute byte offset within the member.
+ * @param[in] size Number of bytes to write.
+ * @param[out] batchId Local handle for the accepted batch.
+ * @param[out] requestIds Original request indices on acceptance.
+ * @return Submission status, independent of transfer completion.
+ */
 Status StartWrite(TransferEngine &te, void *src, SegmentID segment,
                   const Location &location, uint64_t offset, size_t size,
                   BatchID &batchId, std::vector<RequestID> &requestIds)

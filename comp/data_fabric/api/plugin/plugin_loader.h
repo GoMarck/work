@@ -15,35 +15,50 @@
 
 namespace datasystem::plugin {
 
+/**
+ * @brief Describe one implementation listed in the package index without loading its library.
+ */
 struct PluginInfo {
     std::string name;
-    std::vector<std::byte> metadata;  // Interpreted by the owning module.
+    std::vector<std::byte> metadata;  /**< Interpreted by the owning module. */
 };
 
-// Generated once for the host. Entries and file names have static storage duration.
+/**
+ * @brief Associate a static discovery record with its package file name and expected SHA-256 digest.
+ */
 struct IndexEntry {
     Record record;
     std::string_view fileName;
     std::array<unsigned char, 32> sha256;
 };
 
+/**
+ * @brief List package entries and bind verified factories. The host retains the index and loaded libraries.
+ */
 class PluginLoader {
 public:
-    /// @param[in] directory Trusted directory selected by the hosting library.
-    /// @param[in] entries Immutable package index. Must outlive this loader.
+    /**
+     * @brief Bind this loader to the trusted directory and the immutable package index.
+     * @tparam N Number of entries, including zero for an empty package.
+     * @param[in] directory Trusted directory selected by the hosting library.
+     * @param[in] entries Immutable package index. Must outlive this loader.
+     */
     template<size_t N>
     PluginLoader(const std::string &directory, const std::array<IndexEntry, N> &entries)
         : directory_(directory), entries_(entries.data()), count_(N)
     {
     }
 
-    // Never borrow an index from a temporary array.
+    /** @brief Reject temporary arrays to keep the borrowed index valid. */
     template<size_t N>
     PluginLoader(const std::string &, const std::array<IndexEntry, N> &&) = delete;
 
-    /// @tparam F Concrete factory type identifying the requested plugin interface.
-    /// @param[out] out Matching entries, empty on failure.
-    /// @return K_OK for a valid index, including an empty result. No plugin is opened.
+    /**
+     * @brief Enumerate implementations of one interface without opening any plugin.
+     * @tparam F Concrete factory type identifying the requested plugin interface.
+     * @param[out] out Matching entries, empty on failure.
+     * @return K_OK for a valid index, including an empty result. No plugin is opened.
+     */
     template<class F>
     Status List(std::vector<PluginInfo> &out) const
     {
@@ -56,9 +71,13 @@ public:
         return rc;
     }
 
-    /// @param[in] name Implementation name, never a library path.
-    /// @param[out] out Verified factory on success, unbound on failure.
-    /// @return Status of this attempt. Concurrent callers share the same attempt.
+    /**
+     * @brief Verify and load a named implementation, reusing the factory if already bound.
+     * @tparam F Factory type that determines the interface and creation signature.
+     * @param[in] name Implementation name, never a library path.
+     * @param[out] out Verified factory on success, unbound on failure.
+     * @return Status of this attempt. Concurrent callers share the same attempt.
+     */
     template<class F>
     Status Load(const std::string &name, F &out) const
     {
@@ -86,18 +105,33 @@ private:
                     std::shared_ptr<const void> &out) const;
 
     const std::string directory_;
-    const IndexEntry *const entries_;  // Internal view of the static array, never dereferenced if count_ == 0.
+    const IndexEntry *const entries_;  /**< Internal view of the static array, never dereferenced if count_ == 0. */
     const size_t count_;
 };
 
+/**
+ * @brief Create independent instances using a verified plugin binding.
+ * @tparam Product Abstract interface owned by the calling module.
+ * @tparam Args Input types accepted by Create, before the output owner.
+ */
 template<class Product, class... Args>
 class PluginFactory {
 public:
-    using Creator = Status (*)(Args..., std::unique_ptr<Product> &);
+    /**
+     * @brief Create a product with the signature defined by its factory.
+     * @param[in] args Constructor inputs defined by the owning module.
+     * @param[out] out Empty owner receiving the product on success.
+     * @return K_OK or the implementation error.
+     */
+    using Creator = Status (*)(Args... args, std::unique_ptr<Product> &out);
 
-    /// @param[in] args Inputs defined by the owning module.
-    /// @param[out] out Must be empty on entry. Receives ownership only on success.
-    /// @return Original creation error, K_NOT_READY if unbound, or K_OK with an instance.
+    /**
+     * @brief Create an independent instance through the verified factory.
+     * @param[in] args Inputs defined by the owning module.
+     * @param[out] out Must be empty on entry. Receives ownership only on success.
+     * @return K_OK with an instance, K_INVALID for nonempty out, K_NOT_READY if unbound, or the creation error.
+     * @note A failed call never overwrites an existing instance or invalidates a verified factory.
+     */
     Status Create(Args... args, std::unique_ptr<Product> &out) const
     {
         if (out) {
@@ -125,10 +159,13 @@ public:
         }
     }
 
-    /// Export adapter instantiated in the plugin. Callers use Create, never Construct.
-    /// @param[in] args Constructor arguments for the implementation.
-    /// @param[out] out Empty temporary owned by Create.
-    /// @return K_OK on successful construction.
+    /**
+     * @brief Construct the concrete plugin type on behalf of Create.
+     * @tparam Impl Concrete product constructed with the factory arguments.
+     * @param[in] args Constructor arguments for the implementation.
+     * @param[out] out Empty temporary owned by Create.
+     * @return K_OK on successful construction.
+     */
     template<class Impl>
     static Status Construct(Args... args, std::unique_ptr<Product> &out)
     {
@@ -138,7 +175,7 @@ public:
 
 private:
     friend class PluginLoader;
-    std::shared_ptr<const void> binding_;  // Aliases the verified, typed creator slot.
+    std::shared_ptr<const void> binding_;  /**< Aliases the verified, typed creator slot. */
 };
 
 }  // namespace datasystem::plugin

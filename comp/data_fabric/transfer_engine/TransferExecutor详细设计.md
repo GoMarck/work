@@ -501,23 +501,34 @@ flowchart LR
 执行器为主库内部实现。以下内部声明位于 `datasystem::v2`。`BatchID` 由 TE 内部的执行器在受理时创建。选择函数的 C++17 定义见[内存选路示例](#内存选路示例)。
 
 ```cpp
+/**
+ * @brief Select eligible transports and track each accepted request until completion.
+ */
 class TransferExecutor {
 public:
-    /// @param[in] requests Immutable input ranges for this submission.
-    /// @param[out] batchId Shared query handle. Invalid on rejection.
-    /// @param[out] requestIds Input indices in order. Empty on rejection.
-    /// @return Acceptance status, including partial acceptance as K_OK.
+    /**
+     * @brief Admit a request batch and assign the identifiers used for later queries.
+     * @param[in] requests Immutable input ranges for this submission.
+     * @param[out] batchId Shared query handle. Invalid on rejection.
+     * @param[out] requestIds Input indices in order. Empty on rejection.
+     * @return Acceptance status, including partial acceptance as K_OK.
+     */
     Status Submit(const std::vector<Request> &requests, BatchID &batchId,
                   std::vector<RequestID> &requestIds);
 
-    /// @param[in] batchId Live batch held by the progress loop.
-    /// @param[in] id Original index with work to advance.
-    /// @brief Perform one non-blocking progress step. Publish results in the record.
+    /**
+     * @brief Advance one request without blocking and publish its result in the batch record.
+     * @param[in] batchId Live batch held by the progress loop.
+     * @param[in] id Original index with work to advance.
+     */
     void Advance(const BatchID &batchId, RequestID id);
 
-    /// @param[in] batchId Batch owned by this engine.
-    /// @param[in] id Original input index within this batch.
-    /// @return Cancellation acceptance only. Check the result separately.
+    /**
+     * @brief Request cancellation of one item without publishing a terminal result.
+     * @param[in] batchId Batch owned by this engine.
+     * @param[in] id Original input index within this batch.
+     * @return Cancellation acceptance only. Check the result separately.
+     */
     Status RequestCancel(const BatchID &batchId, RequestID id);
 };
 ```
@@ -646,11 +657,13 @@ if (status.IsOk()) {
 
 namespace datasystem::v2 {
 
-/// Build the preference order once per scenario at initialization.
-/// @param[in] enabled Names of successfully started memory transports.
-/// @param[in] sameHost Whether both ends are on the same host.
-/// @param[in] ascendHbm Whether either end uses Ascend HBM.
-/// @return Enabled names in lookup order.
+/**
+ * @brief Build the preference order once per scenario at initialization.
+ * @param[in] enabled Names of successfully started memory transports.
+ * @param[in] sameHost Whether both ends are on the same host.
+ * @param[in] ascendHbm Whether either end uses Ascend HBM.
+ * @return Enabled names in lookup order.
+ */
 std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHost, bool ascendHbm)
 {
     std::vector<std::string> order;
@@ -676,12 +689,14 @@ std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHos
     return order;
 }
 
-/// Select a backend for one validated memory operation.
-/// @param[in] batchId Valid execution batch owned by this engine.
-/// @param[in] id Original request index with validated ranges and permissions.
-/// @param[in] ordered Eligible backends in the fixed order for this scenario.
-/// @param[out] selected Index into ordered on success, ordered.size() on failure.
-/// @return K_OK on selection, or the reason no backend was selected.
+/**
+ * @brief Select a backend for one validated memory operation.
+ * @param[in] batchId Valid execution batch owned by this engine.
+ * @param[in] id Original request index with validated ranges and permissions.
+ * @param[in] ordered Eligible backends in the fixed order for this scenario.
+ * @param[out] selected Index into ordered on success, ordered.size() on failure.
+ * @return K_OK on selection, or the reason no backend was selected.
+ */
 Status SelectRoute(const BatchID &batchId, RequestID id,
                    const std::vector<std::reference_wrapper<Transport>> &ordered,
                    size_t &selected)

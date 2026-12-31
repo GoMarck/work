@@ -12,30 +12,45 @@
 
 namespace datasystem::v2 {
 
+/** @brief Track whether the caller is waiting, completed the call or abandoned it. */
 enum class CallState { WAITING, FINISHED, ABANDONED };
 
+/**
+ * @brief Keep a control request and its completion state alive across a caller timeout.
+ */
 struct ControlCall {
     std::string peer;
     std::chrono::steady_clock::time_point deadline;
-    SegmentDescProvider provider;  // Empty for a P2P call.
-    std::string payload;           // Written by the producer alone.
-    Status result;                 // Read only after FINISHED.
+    SegmentDescProvider provider;  /**< Empty for a P2P call. */
+    std::string payload;           /**< Written by the producer alone. */
+    Status result;                 /**< Read only after FINISHED. */
     std::mutex mutex;
     std::condition_variable ready;
     CallState state = CallState::WAITING;
 };
 
+/**
+ * @brief Obtain peer snapshots through the configured P2P service or host callback.
+ */
 class ControlPlane {
 public:
-    /// @return K_OK if the selected control channel is ready, or the startup error.
+    /**
+     * @brief Start the configured control channel.
+     * @return K_OK if the selected control channel is ready, or the startup error.
+     */
     Status Start();
 
-    /// @param[in] peer Provider address or opaque authenticated host key.
-    /// @param[out] out Full encoded snapshot, valid only on success.
-    /// @return K_OK on delivery, the original exchange error, or a control timeout.
+    /**
+     * @brief Fetch an authorized segment snapshot through the active control channel.
+     * @param[in] peer Provider address or opaque authenticated host key.
+     * @param[out] out Full encoded snapshot, valid only on success.
+     * @return K_OK on delivery, the original exchange error, or a control timeout.
+     */
     Status Fetch(const std::string &peer, std::string &out);
 
-    /// Stop admission and detach pending calls from engine-owned state.
+    /**
+     * @brief Stop admission and detach pending calls from engine-owned state.
+     */
     void Stop();
 
 private:

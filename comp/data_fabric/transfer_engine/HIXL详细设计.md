@@ -414,26 +414,38 @@ flowchart TD
 以下为 `HixlTransferExecutor` 的私有适配签名。`RegisterRegion` 仅接收已分配的大块，所有权由分配方保留。`Connection` 的共享访问权由取得它的工作线程在确认访问结束后释放。
 
 ```cpp
-/// @param[in] device Logical device ID from the ordered device list.
-/// @return Success once the engine is ready, or the native setup error.
+/**
+ * @brief Initialize a service engine on the selected logical device.
+ * @param[in] device Logical device ID from the ordered device list.
+ * @return Success once the engine is ready, or the native setup error.
+ */
 Status InitEngine(int32_t device);
 
-/// @param[in] address Base of an existing mapping.
-/// @param[in] size Mapping length in bytes.
-/// @param[in] allocationDevice Verified logical device of the allocation.
-/// @return Success after all required bindings, or the registration error.
+/**
+ * @brief Register an existing mapping with the required HIXL engines.
+ * @param[in] address Base of an existing mapping.
+ * @param[in] size Mapping length in bytes.
+ * @param[in] allocationDevice Verified logical device of the allocation.
+ * @return Success after all required bindings, or the registration error.
+ */
 Status RegisterRegion(uintptr_t address, size_t size, int32_t allocationDevice);
 
-/// @param[in] task Native operation with deadline and registration epoch.
-/// @param[in,out] connection Link state for the selected service engine.
-/// @param[out] lease Shared access held until the operation is safe to release.
-/// @return Success with a usable link, or the connection or timeout error.
+/**
+ * @brief Acquire a lease on a connection suitable for this task.
+ * @param[in] task Native operation with deadline and registration epoch.
+ * @param[in,out] connection Link state for the selected service engine.
+ * @param[out] lease Shared access held until the operation is safe to release.
+ * @return Success with a usable link, or the connection or timeout error.
+ */
 Status CheckAndConnect(const HixlTransferTask &task, Connection &connection,
                        std::shared_lock<std::shared_timed_mutex> &lease);
 
-/// @param[in] task Operation requiring the refreshed registration.
-/// @param[in,out] connection Link to refresh exclusively.
-/// @return Success after synchronization, or the original refresh error.
+/**
+ * @brief Refresh remote registration state while holding exclusive access to the connection.
+ * @param[in] task Operation requiring the refreshed registration.
+ * @param[in,out] connection Link to refresh exclusively.
+ * @return Success after synchronization, or the original refresh error.
+ */
 Status RefreshConnection(const HixlTransferTask &task, Connection &connection);
 ```
 
@@ -446,11 +458,14 @@ Status RefreshConnection(const HixlTransferTask &task, Connection &connection);
 应用使用 [TE 用户接口](详细设计.md)。例中 `te` 已登记本地目标 HBM，`segment` 已打开，远端提供方已授权读取相应主机内存。调用方先判断 `callStatus`，再判断 `tasks[0].error`，成功后才能消费目标数据。
 
 ```cpp
-/// @param[in] te Initialized engine with the destination registered.
-/// @param[in] segment Open segment of the remote provider.
-/// @param[in] address Authorized remote virtual address.
-/// @param[out] dst Registered HBM destination of at least 64 KiB.
-/// @return Call status and the ordered transfer result.
+/**
+ * @brief Read a 64 KiB remote block into registered HBM.
+ * @param[in] te Initialized engine with the destination registered.
+ * @param[in] segment Open segment of the remote provider.
+ * @param[in] address Authorized remote virtual address.
+ * @param[out] dst Registered HBM destination of at least 64 KiB.
+ * @return Call status and the ordered transfer result.
+ */
 TransferResult ReadBlock(TransferEngine &te, SegmentID segment, uint64_t address, void *dst)
 {
     Request req{Request::OpCode::READ, dst, segment, address, 64 * 1024};

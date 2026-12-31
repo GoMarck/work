@@ -9,23 +9,34 @@
 
 namespace datasystem::v2 {
 
+/**
+ * @brief Select eligible transports and track each accepted request until completion.
+ */
 class TransferExecutor {
 public:
-    /// @param[in] requests Immutable input ranges for this submission.
-    /// @param[out] batchId Shared query handle. Invalid on rejection.
-    /// @param[out] requestIds Input indices in order. Empty on rejection.
-    /// @return Acceptance status, including partial acceptance as K_OK.
+    /**
+     * @brief Admit a request batch and assign the identifiers used for later queries.
+     * @param[in] requests Immutable input ranges for this submission.
+     * @param[out] batchId Shared query handle. Invalid on rejection.
+     * @param[out] requestIds Input indices in order. Empty on rejection.
+     * @return Acceptance status, including partial acceptance as K_OK.
+     */
     Status Submit(const std::vector<Request> &requests, BatchID &batchId,
                   std::vector<RequestID> &requestIds);
 
-    /// @param[in] batchId Live batch held by the progress loop.
-    /// @param[in] id Original index with work to advance.
-    /// @brief Perform one non-blocking progress step. Publish results in the record.
+    /**
+     * @brief Advance one request without blocking and publish its result in the batch record.
+     * @param[in] batchId Live batch held by the progress loop.
+     * @param[in] id Original index with work to advance.
+     */
     void Advance(const BatchID &batchId, RequestID id);
 
-    /// @param[in] batchId Batch owned by this engine.
-    /// @param[in] id Original input index within this batch.
-    /// @return Cancellation acceptance only. Check the result separately.
+    /**
+     * @brief Request cancellation of one item without publishing a terminal result.
+     * @param[in] batchId Batch owned by this engine.
+     * @param[in] id Original input index within this batch.
+     * @return Cancellation acceptance only. Check the result separately.
+     */
     Status RequestCancel(const BatchID &batchId, RequestID id);
 
 private:
