@@ -1,14 +1,15 @@
 # TCP Transport 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | P0 主机内存与回环验证。DataSystem 现网 TCP 路径按整体切换计划演进 |
 | 前置 | [TE 总体设计](详细设计.md) · [执行器](TransferExecutor详细设计.md) · [Transport 接口契约](Transport详细设计.md) |
 
 ## 1. 需求背景与目标
 
-没有专用网络设备时，两端仍需通过统一的 TE 接口传输主机数据。TCP Transport 接收发起方原始 DDR 缓冲，使用 libzmq 的 TCP 传输承载请求、数据分片和结束确认。插件负责任务关联、流量控制、双端访问和可见性。消息入队成功后仍须等待协议完成。
+没有专用网络设备时，SDK 和 Worker 仍需在两个进程间读写普通 DDR。发送消息入队、本地缓冲解除借用和对端写入可见是三个独立事件。若以入队成功作为完成依据，调用方可能提前复用缓冲。`TCPTransport` 通过 libzmq 的 TCP 通道传递请求、分片和完成确认，按原下标向执行器交付稳定终态。
 
 | 序号 | [概要目标](概要设计.md#21-设计目标与问题映射) | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
@@ -16,7 +17,7 @@
 | 2 | 多个入口复用协议实现 | SDK 写入和 Worker 写回共用同一组读写、确认和错误规则 | 集成验证 |
 | 5 | 独立接入 | 仅安装 CPU 基础能力可完成跨进程读写，无需厂商运行库 | P0 |
 
-本文将公共 Transport 契约落实到 TCP 后端。**第 4 章的私有类型、帧格式与确认时序为内部设计草案**，用于验证双端可实现性。具体线格式和失联时的排空证明仍需两端联调确认。
+第 4 章定义两端必须核对的消息字段和完成条件。具体帧编码及失联时的排空证明仍需两端联调确认。
 
 ## 2. 需求边界
 
@@ -82,21 +83,63 @@ flowchart LR
 | SDK 主动读取 | Worker 已授权读取，SDK 目标可写 | 接收区完整可见，提供方已结束该项读取 | 中途断连时不能交付部分数据 |
 | Worker 为 Get 写回 | SDK 提供已登记的接收范围和容量 | Worker 以发起方身份执行同样的 `WRITE` | 等待到期不解除任一端的在途引用 |
 
-### 3.2 用例总表
+### 3.2 无专用网络设备的双进程部署
+
+```mermaid
+flowchart LR
+    A["SDK 或独立应用"] -->|普通 DDR| S["发起方 TCPTransport"]
+    S <-->|数据与结束确认| P["提供方 TCPTransport"]
+    B["Worker 或对端应用"] -->|登记并授权| P
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 启动与首次传输 | 两端只选择 TCP，目标已登记且数据地址可达 | 发起方使用原始 DDR 提交读写，无需厂商设备运行库 | 无法建立连接时核对是否已投递，只有满足回退条件才允许改选路径 |
+| 复用连接 | 同一会话连续提交独立项 | 在有效连接上按项交付结果，用户仍以原批次和下标等待 | 受理前队列满直接返回 `K_TRY_AGAIN`，受理后的暂时背压由后端处理 |
+| 发送后失联 | 本地已发出数据，尚未收到结束确认 | 确认两端访问结束后才交付实际结果 | 无法确认时保持在途并隔离引用。关闭连接本身不能证明访问结束 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| UC1 | SDK、Worker | 写入与可见性 | 1、2 | 4.3 写入与确认 | IT1 |
-| UC2 | 独立应用 | 接收完整数据 | 5 | 4.3 读取与消息接收 | IT2 |
-| UC3 | 两端宿主 | 失联后不提前交付 | 2 | 4.3 断连、注销与退出 | IT3 |
+| UC1 | SDK、Worker | 写入与可见性 | 1、2 | [写入与确认](#uc1-写入与确认) | IT1 |
+| UC2 | 独立应用 | 接收完整数据 | 5 | [读取与消息接收](#uc2-读取与消息接收) | IT2 |
+| UC3 | 两端宿主 | 失联后不提前交付 | 2 | [断连、注销与退出](#uc3-断连注销与退出) | IT3 |
 
 ## 4. 方案设计
 
 ### 4.1 类图
 
+公开成员按 [`tcp_transport.h`](../api/transfer_engine/transport/tcp/tcp_transport.h) 的声明顺序排列。图中 `+` 表示 `public`。`TCPTransport` 为 `final` 类，构造函数为 `explicit`，析构函数及图中 11 个操作均覆盖 [`Transport`](Transport详细设计.md#41-类图) 的虚函数。`RegisterBuffer` 的 `attrs` 默认值为 `nullptr`。文件接口 `RegisterFile`、`UnregisterFile` 沿用基类默认实现，返回 `K_NOT_SUPPORTED`。
+
+#### 后端公开接口
+
 ```mermaid
 classDiagram
+    direction TB
+    class TCPTransport {
+        +TCPTransport(const std::string &configJson)
+        +~TCPTransport()
+        +Start() Status
+        +RegisterBuffer(const BufferDesc &buffer, Permission mode, Bytes *attrs) Status
+        +UnregisterBuffer(const BufferDesc &buffer) Status
+        +Query(const BatchID &batchId, RequestID id) Status const
+        +AllocateBatch(const BatchID &batchId, size_t requestCount) Status
+        +Submit(const BatchID &batchId, const std::vector~RequestID~ &ids, std::vector~Status~ &accepted) Status
+        +GetTransferStatus(const BatchID &batchId, RequestID id, std::optional~Completion~ &out) Status
+        +Cancel(const BatchID &batchId, RequestID id) Status
+        +FreeBatch(const BatchID &batchId) void noexcept
+        +Drain() Status
+        +Finalize() Status
+    }
     Transport <|-- TCPTransport
+```
+
+#### 后端内部协作关系
+
+```mermaid
+classDiagram
+    direction TB
     TCPTransport *-- TcpConnection : 按会话复用
     TCPTransport *-- TcpRegion : 本地登记
     TCPTransport ..> TcpBatch : 基类私有槽
@@ -114,7 +157,7 @@ classDiagram
 
 模块声明见 [`tcp_transport.h`](../api/transfer_engine/transport/tcp/tcp_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
 
-`transfer_engine/transport/tcp/tcp_transport.h` 声明后端及私有记录，`tcp_transport.cpp` 负责实例装配和插件导出。帧编解码和事件循环可分别实现，共同构建为 `libtransport_tcp.so`。TE 主库不依赖 TCP 报文类型，TCP 数据通道不借用 DataSystem 的业务 RPC 方法。
+`transfer_engine/transport/tcp/tcp_transport.h` 声明后端和私有 `State`，`tcp_transport.cpp` 负责实例装配和插件导出。帧编解码和事件循环可分别实现，共同构建为 `libtransport_tcp.so`。TE 主库不依赖 TCP 报文类型，TCP 数据通道不借用 DataSystem 的业务 RPC 方法。
 
 **实现边界。** [libzmq](详细设计.md#91-基础依赖与链接边界) 私有静态链接进本插件。开发者只在实现内部使用 C API。`TCPTransport` 保持原有名称和 `Transport` 契约。两端需要支持同一 ZeroMQ 消息协议及 TE 帧版本，普通裸 TCP 服务不能直接作为数据对端。P2P 描述交换独立使用 [Linux Socket](ControlPlane详细设计.md#p2p-控制报文)。
 
@@ -249,6 +292,15 @@ flowchart LR
 | `enum class FrameKind` | `REQUEST`、`DATA`、`FINISH` | 同一连接双端依约解释 |
 | `enum class TcpPhase` | `CONNECTING`、`TRANSFERRING`、`WAITING_CONFIRM`、`ISOLATED`、`DONE` | 逐项更新，进入 `DONE` 后重复查询结果不变 |
 
+#### 本地记录与消息字段
+
+| 所属记录 | 字段及取值类型 | 使用约束 |
+| --- | --- | --- |
+| `TcpRegion` | 基址 `void *`、长度 `size_t`、方向上限 `Permission`、登记代次及活动引用 | 仅提供端把获准的范围换算成本进程地址，访问结束前保持登记 |
+| `TcpBatch`、`TcpTask` | 本地 `RequestID → TcpTask`，方向 `Request::OpCode`、`void *source`、`uint64_t targetOffset`、`size_t length` | 连接内序号在本次连接上回查本地任务。请求下标不跨进程传递 |
+| `TcpTask` 的进度 | 单调时钟截止点、字节进度和借用计数、`TcpPhase`、`std::optional<Completion>` | 本地发送结束、借用释放与对端确认分别记录。等待超时不改变借用关系 |
+| `TcpConnection`、`TcpFrame` | 连接与序号的关联、帧版本、`FrameKind` 和各类帧的有效载荷长度 | 重连后拒绝旧连接的消息。下表约束字段语义，不规定线上的字节布局 |
+
 #### 私有帧的逻辑字段
 
 | 类型 | 分类型字段 | 验证 |
@@ -300,13 +352,25 @@ Status Advance(TcpTask &task, TcpConnection &connection);
 
 开发者实现 [Transport 标准接口](Transport详细设计.md) 的内存路径，文件接口沿用默认不支持。`AllocateBatch` 用 `SetBatchData` 安装 `TcpBatch`，受理及查询结果时用 `GetBatchData<TcpBatch>` 查原下标。`Query` 不访问批次私有数据。
 
-| 接口 | 行为及结果 |
-| --- | --- |
-| `Query` | 只读核验主机地址、权限及整项可达性，不取连接或队列额度 |
-| `Submit` | 逐项填写 `accepted`，未接管的队列满项返回 `K_TRY_AGAIN`。不等待网络或空闲额度，不后台补交 |
-| `GetTransferStatus` | 快照查询成功返回 `K_OK`，在途时输出为空。确认结束后返回稳定 `Completion`。查询错误不能解除访问引用 |
-| `Cancel` | 无法独立停止本项时返回 `K_NOT_SUPPORTED`。已受理的取消仍须查询实际终态 |
-| `FreeBatch` | TE 已确认无新增提交、相关查询与取消已退出且全部结果已交接，方可回收记录 |
+| 调用方与时机 | 接口与参数 | 本后端的处理 |
+| --- | --- | --- |
+| TE 每实例启动一次 | `Start()` | 准备本实例的消息收发环境和事件循环，首个请求受理前无需建立对端数据连接 |
+| 段管理按本地登记范围调用 | `RegisterBuffer(buffer, mode, attrs)` | 按本地范围、方向上限和代次登记 `TcpRegion`，只导出获准的访问属性 |
+| 执行器按候选、按项查询 | `Query(batchId, id) const` | 只读核验主机地址、权限及整项可达性，不取连接或队列额度 |
+| 执行器每批首次选中本实例时一次 | `AllocateBatch(batchId, requestCount)` | 建立 `TcpBatch`，按原下标记录任务。建批时不占用连接发送名额 |
+| 执行器按组选定原下标，可追加 | `Submit(batchId, ids, accepted)` | 逐项填写 `accepted`，未接管的队列满项返回 `K_TRY_AGAIN`。不等待网络或空闲额度，不后台补交 |
+| 执行器按已受理项并发查询 | `GetTransferStatus(batchId, id, out)` | 快照查询成功返回 `K_OK`，在途时输出为空。确认结束后返回稳定 `Completion`。查询错误不能解除访问引用 |
+| 执行器请求取消单项 | `Cancel(batchId, id)` | 无法独立停止本项时返回 `K_NOT_SUPPORTED`。已受理的取消仍须查询实际终态 |
+| TE 退出，停止派发后 | `Drain()` | 停止新登记与新提交，事件循环继续处理在途消息、释放回调和结束确认 |
+| 执行器在该批最后一次后端调用退出后 | `FreeBatch(batchId) noexcept` | TE 已确认无新增提交、相关查询与取消已退出且全部结果已交接，方可回收记录 |
+| 段管理撤销原登记时 | `UnregisterBuffer(buffer)` | 停用 `TcpRegion`，访问或借用尚未结束时保留记录，断连本身不能证明可撤销 |
+| TE 后台线程完成批次和登记清理后一次 | `Finalize()` | 阻塞等待本实例的事件循环和回调退出，释放连接及消息资源 |
+
+除 `FreeBatch` 返回 `void` 外，各接口均返回 `Status`。`attrs` 为可选输出，`mode` 为提供方授予对端的访问上限。`requestCount` 是原批大小，`accepted[j]` 对应 `ids[j]`。`Submit` 调用失败时本次未接管任何项且输出为空。调用成功时逐项检查 `accepted`。队列满的项返回 `K_TRY_AGAIN`，不重提、不换路。
+
+每次成功的 `AllocateBatch` 对应一次非阻塞的 `FreeBatch`，即使后续所有项均被拒绝也须配对。建批失败由插件回滚，本次不调用 `Submit` 和 `FreeBatch`。
+
+`GetTransferStatus` 成功且 `out` 为空表示仍在途。查询失败不能据此释放引用。`Drain` 非阻塞地启动排空。正常运行时可独立回收批次或注销登记，无需先退出实例。注销尚未完成时返回 `K_NOT_READY` 并保留登记。并发调用、超时和回收规则见 [Transport 接口契约](Transport详细设计.md#54-transport-接口契约)。
 
 例如 `peer` 是 `OpenSegment` 返回的 `SegmentID`，`publishedAddr` 是对端授权读出的起始地址，`dst` 指向本进程 4096 字节的可写 DDR。调用方不需要组装 TCP 帧。
 
@@ -348,25 +412,32 @@ auto result = te.TransferSync({read});
 
 ## 7. 落地步骤
 
-| 阶段 | 交付 | 完成判据 |
-| --- | --- | --- |
-| P0 | 两个独立进程完成登记、收发、确认和排空 | IT1、IT2 通过。默认主机环境无需设备 SDK |
-| 故障验证 | 注入消息背压、乱序完成、失联和过期授权 | IT3 通过，未决风险可定位。独立验证不触发 DataSystem 现网路径切换 |
+| 阶段 | 端或组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| P0 | 双端 TCPTransport | 完成登记、收发、确认和排空 | 主机进程、libzmq 与授权快照 | IT1 验证对端可见性与本地借用回收，无设备 SDK 依赖 |
+| P0 | 发起方与提供方 | 读取与背压处理 | 稀疏下标及可控队列 | IT2 验证无重复投递，其他请求可推进 |
+| 故障验证 | 双端事件循环 | 处理断连、乱序完成与过期授权 | 可注入失联、迟到事件的测试环境 | IT3 验证未决风险可定位。独立验证不触发现网切换 |
 
 ## 8. 测试方案
 
 ### 8.1 单元测试（UT）
 
-在 `tests/ut/transfer_engine/tcp_transport_test.cpp` 构造多部分消息缺失、长度溢出、重复序号、路由不可达、旧连接迟到事件和权限拒绝。分别制造接管前额度不足和接管后 `EAGAIN`，确保只有前者返回 `K_TRY_AGAIN`。验证未受理的项不产生完成事件，重复查询不再次发送数据。
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
+
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `tcp_frame_test.cpp` | 消息校验 | 缺少消息部分、长度溢出、重复序号和权限拒绝 | 拒绝非法消息，不重复写入目标范围 | 三类帧的合法及异常分支 |
+| `tcp_transport_test.cpp` | 额度与背压 | 接管前额度不足、接管后 `EAGAIN`、重复查询 | 仅前者返回 `K_TRY_AGAIN` 且不产生完成事件。查询不再次发包 | 接管前后两类压力与完成复查 |
+| `tcp_transport_test.cpp` | 连接身份与确认 | 路由不可达、旧连接迟到事件、交换释放回调和确认次序 | 旧消息不结算新请求，访问未确认结束时不提前释放 | 建链、传输、等待确认与隔离路径 |
 
 ### 8.2 集成与系统测试（IT / ST）
 
-| 测试 | 用例 | 操作与断言 |
-| --- | --- | --- |
-| IT1 | UC1 | 延迟对端确认，发起方发送结束后查询仍在途。交换释放回调与对端确认的先后顺序，确认二者均到齐才成功。核对全量内容和范围外保护字节 |
-| IT2 | UC2 | 仅启用 TCP，读取到未登记 DDR。混合大小与稀疏原下标，消息背压恢复后核对逐项内容，其他任务独立完成 |
-| IT3 | UC3 | 分别在建链前、写入中、写完未确认时断连。检查只有满足条件的建链故障可回退，其他故障无自动重放。旧连接迟到事件不能结算新任务 |
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 1、2 | 两个进程执行写入，核验全部内容及范围外保护字节 | 延迟对端确认，交换本地释放回调和对端确认的先后顺序 | 仅发送结束时仍在途，两项条件均满足后才成功 |
+| IT2 | UC2，目标 5 | 仅启用 TCP，以稀疏原下标向未登记 DDR 读取不同大小的请求 | 触发消息背压再恢复 | 逐项内容正确，其他任务独立完成 |
+| IT3 | UC3，目标 2 | 双端传输期间断连并重建连接 | 分别在建链前、写入中、写完未确认时断连，延迟旧连接事件 | 仅满足回退条件的建链故障可换路，其他故障无自动重放。旧事件不结算新任务 |
 
 ### 8.3 性能与恢复验证
 
-在相同 CPU、链路、请求尺寸和并发度下，对照现有 TCP 路径和同等确认语义的原生 Socket 基线，记录数据尺寸、CPU 占用、额外拷贝次数、峰值内存以及端到端平均、P99、P99.99 和最大时延，分别观察连接冷启动与重复命中。压满队列后恢复读写，核对拒绝项没有后台补发，已完成项仅统计一次。对不能证明断连后两端排空的运行环境，验证有限时限请求在接管前明确拒绝。
+在相同 CPU、链路、请求尺寸和并发度下，对照现有 TCP 路径和同等确认语义的原生 Socket 基线，记录数据尺寸、CPU 占用、额外拷贝次数、峰值内存以及端到端平均时延、P99、P99.99 和 PMax，分别观察连接冷启动与重复命中。压满队列后恢复读写，核对拒绝项没有后台补发，已完成项仅统计一次。对不能证明断连后两端排空的运行环境，验证有限时限请求在接管前明确拒绝。

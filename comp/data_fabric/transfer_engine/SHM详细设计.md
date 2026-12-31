@@ -1,16 +1,17 @@
 # SHM Transport 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | P0 同机跨进程主机内存传输，单租户 |
 | 前置 | [TE 总体设计](详细设计.md) · [Transport 接口契约](Transport详细设计.md) · [分配器映射属性](../allocator/BufferAllocator详细设计.md#memorydesc-与大块初始化) |
 
 ## 1. 需求背景与目标
 
-同机 `Set` 的值通常已经位于 SDK 的普通 DDR。Worker 在共享内存中预留对象后，SDK 可以直接把值写到该对象。SHM Transport 负责在两端建立可复用的映射，稳态只执行一次载荷拷贝。
+同机 `Set` 的源数据通常已位于 SDK 的普通 DDR，Worker 已在共享内存中预留最终区间。若业务方自行交换文件描述符（FD）并维护映射，SDK、Worker 与独立应用均需处理授权、复用和注销竞争。`SHMTransport` 在首次受理后完成 FD 交付与映射，稳态直接在发起方缓冲与目标区间之间执行一次载荷拷贝。
 
-| 序号 | [概要目标](概要设计.md#21-设计目标与问题映射) | 本模块的验收条件 | 阶段 |
+| 序号 | [概要目标](概要设计.md#21-设计目标与问题映射) | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
 | 1 | 业务无需选择协议 | SDK 提交原 DDR 地址。首次选中 SHM 时完成授权、FD 交付及映射 | P0 |
 | 2 | 多个业务入口复用协议实现 | `READ` 和 `WRITE` 复用同一授权窗口，每项只执行一次拷贝 | P0 |
@@ -81,20 +82,62 @@ flowchart LR
 
 **同机 Get 的直接视图。** DataSystem 可通过原有读引用交付共享对象的视图。应用持有源数据时没有载荷搬运，不能用一次传输完成代替视图归还。需要独立副本时才提交上述 `READ`。直接视图与后端映射能否共用同一份映射记录仍需联调确认，当前 TE 传输接口不交付视图或裸 FD。
 
-### 3.2 用例总表
+### 3.2 首次映射、重复访问与安全注销
+
+```mermaid
+flowchart LR
+    X["发起方 TE"] -->|首次写入或重复读取| S["发起方 SHMTransport"]
+    S -->|按需建链| P["提供方 SHMTransport"]
+    W["提供方 TE"] -->|登记与注销| P
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 首次写入 | 双方位于同一节点，目标共享范围和方向已授权 | 打开段时不传 FD。首次受理后由后端完成 FD 交付、映射和一次拷贝 | 授权不满足时不得访问。缺少共享能力时只排除该路径 |
+| 重复读取 | 目标允许读取，映射窗口、身份和代次仍有效 | 再次命中时无需传 FD 或重新映射，每项只拷贝一次 | 窗口已停用时拒绝取得新访问引用 |
+| 注销竞争 | 提供方开始注销，已有拷贝尚未完成 | 停止新访问，既有拷贝完成后才能解除相关映射 | 返回 `K_NOT_READY` 时保留资源，迟到的旧 FD 不得恢复已失效的映射 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| UC1 | SDK、Worker | 首次同机写入 | 1、5 | 4.3 建链、映射与一次拷贝 | IT1 |
-| UC2 | 独立应用、Worker | 重复读写与安全注销 | 2 | 4.3 并发复用与撤销 | IT2、IT3 |
+| UC1 | SDK、Worker | 首次同机写入 | 1、5 | [建链、映射与一次拷贝](#shm-建链与一次拷贝) | IT1 |
+| UC2 | 独立应用、Worker | 重复读写与安全注销 | 2 | [并发复用与撤销](#uc2-并发复用与撤销) | IT2、IT3 |
 
 ## 4. 方案设计
 
 ### 4.1 类图
 
+公开成员按 [`shm_transport.h`](../api/transfer_engine/transport/shm/shm_transport.h) 的声明顺序排列。图中 `+` 表示 `public`。`SHMTransport` 为 `final` 类，构造函数为 `explicit`，析构函数及图中 11 个操作均覆盖 [`Transport`](Transport详细设计.md#41-类图) 的虚函数。`RegisterBuffer` 的 `attrs` 默认值为 `nullptr`。文件接口 `RegisterFile`、`UnregisterFile` 沿用基类默认实现，返回 `K_NOT_SUPPORTED`。
+
+#### 后端公开接口
+
 ```mermaid
 classDiagram
+    direction TB
+    class SHMTransport {
+        +SHMTransport(const std::string &configJson)
+        +~SHMTransport()
+        +Start() Status
+        +RegisterBuffer(const BufferDesc &buffer, Permission mode, Bytes *attrs) Status
+        +UnregisterBuffer(const BufferDesc &buffer) Status
+        +Query(const BatchID &batchId, RequestID id) Status const
+        +AllocateBatch(const BatchID &batchId, size_t requestCount) Status
+        +Submit(const BatchID &batchId, const std::vector~RequestID~ &ids, std::vector~Status~ &accepted) Status
+        +GetTransferStatus(const BatchID &batchId, RequestID id, std::optional~Completion~ &out) Status
+        +Cancel(const BatchID &batchId, RequestID id) Status
+        +FreeBatch(const BatchID &batchId) void noexcept
+        +Drain() Status
+        +Finalize() Status
+    }
     Transport <|-- SHMTransport
+```
+
+#### 后端内部协作关系
+
+```mermaid
+classDiagram
+    direction TB
     SHMTransport *-- ShmRegion : 本地登记
     SHMTransport o-- ShmMapping : 映射缓存
     SHMTransport ..> ShmBatch : 关联批次
@@ -110,7 +153,7 @@ classDiagram
 
 模块声明见 [`shm_transport.h`](../api/transfer_engine/transport/shm/shm_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
 
-`transfer_engine/transport/shm/shm_transport.h` 声明后端和内部记录，`shm_transport.cpp` 实现协议及插件导出。独立生成 `libtransport_shm.so`，与 `ShmAllocator` 分别装配。公共接口及 SDK 适配层均不依赖共享映射实现。
+`transfer_engine/transport/shm/shm_transport.h` 声明后端和私有 `State`，`shm_transport.cpp` 实现协议及插件导出。独立生成 `libtransport_shm.so`，与 `ShmAllocator` 分别装配。公共接口及 SDK 适配层均不依赖共享映射实现。
 
 ### 4.3 关键交互
 
@@ -222,6 +265,16 @@ flowchart LR
 | `struct ShmTask` | 方向、发起方地址、目标地址、长度、截止点、可选映射引用和 `Completion` | 从受理到结果交接。保留终态供并发重复读取 |
 | `enum class ShmPhase` | `PREPARING` 等待映射，`COPYING` 已取得访问权，`DONE` 可读取结果 | 每项独立。未进入拷贝即失败可直接转到 `DONE` |
 
+#### 内部字段与拷贝边界
+
+| 所属记录 | 字段及取值类型 | 使用约束 |
+| --- | --- | --- |
+| `ShmRegion` | 基址 `void *`、长度 `size_t`、文件偏移 `uint64_t`、借用的文件描述符 `int`、访问上限 `Permission` | 登记方在有效期内保活共享对象。文件描述符的整数值只在所属进程内解释 |
+| `ShmMapping` | 映射基址 `void *`、窗口偏移 `uint64_t` 和长度 `size_t`，关联对象身份、会话与代次 | 只允许映射窗口内的授权范围。对象或代次变化后旧窗口不能接收新项 |
+| `ShmBatch` | `RequestID → ShmTask` | 仅为已受理下标建立记录。终态仍按原下标查询 |
+| `ShmTask` 的请求 | `Request::OpCode`、`void *source`、`uint64_t targetOffset`、`size_t length`、单调时钟截止点 | 按描述和映射窗口换算本进程地址。禁止直接解引用另一进程的虚拟地址 |
+| `ShmTask` 的执行状态 | `ShmPhase`、`std::shared_ptr<ShmMapping>`、`std::optional<Completion>` | 复制期间保持映射有效。结果发布后无需为重复查询保留拷贝资源 |
+
 #### 任务状态与并发
 
 | 起点 | 事件及执行方 | 结果 |
@@ -234,7 +287,7 @@ flowchart LR
 
 ### 4.6 组件接口设计
 
-下面是后端内部函数的建议签名。运行于已受理任务的推进路径。`Submit` 返回前复制必要字段，不保留请求容器或输出引用。
+后端通过以下内部函数推进已受理任务。`Submit` 返回前复制必要字段，不保留请求容器或输出引用。
 
 ```cpp
 /// @param[in] task Accepted task with the authorized target and deadline.
@@ -256,15 +309,27 @@ Completion Copy(const ShmTask &task, const ShmMapping &mapping);
 
 参见 [Transport 完整签名](Transport详细设计.md)。内存路径遵守该契约，文件接口沿用默认不支持。`AllocateBatch` 用 `SetBatchData` 安装 `ShmBatch`，受理与查询完成结果时用 `GetBatchData<ShmBatch>` 查原下标。`Query` 不依赖批次私有数据。
 
-| 接口 | SHM 行为 |
-| --- | --- |
-| `RegisterBuffer` | 按真实映射、权限及方向建立能力。纯私有 DDR 无法成为跨进程 SHM 目标 |
-| `Query` | 整项可达返回 `K_OK`，能力缺失返回 `K_NOT_SUPPORTED`。权限拒绝直接报告 |
-| `Submit` | 队列满的原下标返回 `K_TRY_AGAIN`，无异步副作用。接管后独立推进映射和载荷拷贝 |
-| `GetTransferStatus` | 正常在途返回 `K_OK` 与空输出。完成后可重复读取同一份 `Completion`，查询不消费结果 |
-| `Cancel` | 未能单独停止时返回 `K_NOT_SUPPORTED`。取消意图不替代访问终态 |
+| 调用方与时机 | 接口与参数 | 本后端的处理 |
+| --- | --- | --- |
+| TE 每实例启动一次 | `Start()` | 准备登记表、映射缓存与拷贝推进资源。此阶段不获取对端文件描述符 |
+| 段管理按本地登记范围调用 | `RegisterBuffer(buffer, mode, attrs)` | 按真实映射、权限及方向建立能力。纯私有 DDR 无法成为跨进程 SHM 目标 |
+| 执行器按候选、按项查询 | `Query(batchId, id) const` | 整项可达返回 `K_OK`，能力缺失返回 `K_NOT_SUPPORTED`。权限拒绝直接报告 |
+| 执行器每批首次选中本实例时一次 | `AllocateBatch(batchId, requestCount)` | 用原批大小建立 `ShmBatch`，按原下标关联稀疏的任务槽 |
+| 执行器按组选定原下标，可追加 | `Submit(batchId, ids, accepted)` | 队列满的原下标返回 `K_TRY_AGAIN`，无异步副作用。接管后独立推进映射和载荷拷贝 |
+| 执行器按已受理项并发查询 | `GetTransferStatus(batchId, id, out)` | 正常在途返回 `K_OK` 与空输出。完成后可重复读取同一份 `Completion`，查询不消费结果 |
+| 执行器请求取消单项 | `Cancel(batchId, id)` | 准备阶段可在拷贝开始前终止。已在执行 `memcpy` 时不能提前交付终态，无法独立停止时返回 `K_NOT_SUPPORTED` |
+| TE 退出，停止派发后 | `Drain()` | 停止新受理，保留映射及拷贝所需的执行资源 |
+| 执行器在该批最后一次后端调用退出后 | `FreeBatch(batchId) noexcept` | 交接全部已接管项后释放 `ShmBatch`，不解除其他批次仍在使用的映射 |
+| 段管理撤销原登记时 | `UnregisterBuffer(buffer)` | 停用原登记并排空关联访问。旧窗口不能服务新代次，借用的文件描述符由持有方管理 |
+| TE 后台线程完成批次和登记清理后一次 | `Finalize()` | 阻塞等待推进和拷贝线程退出，解除剩余安全映射，释放插件资源 |
 
-以下示例由 SDK 在目标段已打开、Worker 授权了 512 字节且 `data` 可读时执行。
+除 `FreeBatch` 返回 `void` 外，各接口均返回 `Status`。`attrs` 为可选输出，`mode` 为提供方授予对端的访问上限。`requestCount` 是原批大小，`accepted[j]` 对应 `ids[j]`。`Submit` 调用失败时本次未接管任何项且输出为空。调用成功时逐项检查 `accepted`。队列满的项返回 `K_TRY_AGAIN`，不重提、不换路。
+
+每次成功的 `AllocateBatch` 对应一次非阻塞的 `FreeBatch`，即使后续所有项均被拒绝也须配对。建批失败由插件回滚，本次不调用 `Submit` 和 `FreeBatch`。
+
+`GetTransferStatus` 成功且 `out` 为空表示仍在途。查询失败不能据此释放引用。`Drain` 非阻塞地启动排空。正常运行时可独立回收批次或注销登记，无需先退出实例。注销尚未完成时返回 `K_NOT_READY` 并保留登记。并发调用、超时和回收规则见 [Transport 接口契约](Transport详细设计.md#54-transport-接口契约)。
+
+SDK 已打开目标段。Worker 授予 SDK 对 `[blockBase + 256, blockBase + 768)` 的写权限，`data` 指向至少 512 字节的可读内存。
 
 ```cpp
 Request put{Request::OpCode::WRITE, data, workerSeg, blockBase + 256, 512};
@@ -302,25 +367,32 @@ SDK 检查 `result.callStatus`，受理后再检查 `result.tasks[0].state`。�
 
 ## 7. 落地步骤
 
-| 阶段 | 交付 | 完成条件 |
-| --- | --- | --- |
-| P0 同机进程 | 整块核验、授权 FD 交付、一次拷贝 | IT1、IT2 通过 |
-| 宿主联调 | 复用与撤销、单独核对视图引用 | IT3 通过。原有直接视图路径无额外载荷搬运 |
+| 阶段 | 端或组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| P0 | 提供方与访问方 | 整块登记、授权后的 FD 交付和首次映射 | 同机进程、共享对象和已授权的段 | IT1 验证定位和一次拷贝 |
+| P0 | SHMTransport | 重复读写、复用映射与并发撤销 | 有效映射、可控拷贝进度和登记代次 | IT2、IT3 验证方向、排空及旧窗口失效 |
+| 宿主联调 | SDK 与 Worker | 区分读副本与业务直接视图 | 宿主已有的读引用 | IT3 中直接视图独立保活，无额外载荷搬运 |
 
 ## 8. 测试方案
 
 ### 8.1 单元测试（UT）
 
-`tests/ut/transfer_engine/shm_transport_test.cpp` 覆盖私有映射、记账 FD、同一对象的连续和不连续偏移、末尾越界、非零映射起点、权限收窄及地址溢出。验证 `Query` 不执行映射，重复状态查询不执行拷贝。
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
+
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `shm_transport_test.cpp` | 真实映射与授权 | 私有映射、记账 FD、同一对象连续及不连续偏移、权限收窄 | 只有真实可共享且满足权限的范围能作为跨进程目标。`Query` 不建立映射 | 共享判定和两种方向的允许、拒绝分支 |
+| `shm_mapping_test.cpp` | 地址换算 | 非零映射起点、末尾越界、整数溢出和失效代次 | 合法请求命中正确字节，非法请求无拷贝，旧窗口不能恢复 | 窗口首尾、溢出和代次变化 |
+| `shm_transport_test.cpp` | 取消与发布 | 分别在准备和拷贝中取消，完成后并发重复查询 | 不得提前解除映射，至多一次拷贝，终态稳定 | 覆盖准备失败、正常复制和终态复查 |
 
 ### 8.2 集成与系统测试（IT / ST）
 
-| 测试 | 用例 | 操作与断言 |
-| --- | --- | --- |
-| IT1 | UC1 | 两进程以未登记 DDR 写入共享目标，核对偏移 8448 到 8960 的内容及邻接保护字节。首次只交付一次 FD |
-| IT2 | UC2 | 多线程反复读取同一窗口。应复用映射、每项一次拷贝。只读授权下的写入不得投递 |
-| IT3 | UC2 | 在拷贝中注销，先返回忙。延迟交付旧代次的 FD，核验旧映射不重新安装，排空后才解除。让应用另持视图，检查业务引用独立有效 |
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 1、5 | 两个进程以未登记 DDR 写入共享目标 | 大块起点偏移 8192 字节，块内偏移 256 字节，长度 512 字节。首次访问前不建立映射 | 核对文件偏移 `[8448, 8960)` 和邻接保护字节，首次只交付一次 FD |
+| IT2 | UC2，目标 2 | 多线程反复读取同一窗口 | 对只读区间再提交写入 | 复用映射，每次成功读取只拷贝一次，写入不投递 |
+| IT3 | UC2，目标 2 | 应用另持直接视图并发起独立拷贝 | 拷贝中注销，延迟交付旧代次的 FD | 注销先返回忙，不重新安装旧映射，排空后才解除。业务视图引用独立有效 |
 
 ### 8.3 性能与恢复验证
 
-固定 NUMA 放置、并发度和数据尺寸，分别测首笔、稳态和同机直接视图。对照原有路径记录平均、P99、P99.99 和最大端到端时延。新进程沿用相同地址时验证旧窗口不会命中，超时后无提前复用，释放后 FD 与映射占用回到基线。
+固定 NUMA 放置、并发度和数据尺寸，分别测首笔、稳态和同机直接视图。对照原有路径记录端到端平均时延、P99、P99.99 和 PMax。新进程沿用相同地址时验证旧窗口不会命中，超时后无提前复用，释放后 FD 与映射占用回到基线。

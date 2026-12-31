@@ -1,16 +1,17 @@
 # HIXL Transport 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | P1 HIXL 插件开发、设备验证及 DataSystem 接入 |
 | 前置 | [TransferEngine 详细设计](详细设计.md) · [Transport 接口契约](Transport详细设计.md) · [FabricMem 多设备分配](../allocator/BufferAllocator详细设计.md#fabricmem-多设备分配) |
 
 ## 1. 需求背景与目标
 
-SDK 需要把 Worker 缓存的权重或 KV 从远端主机内存读入 Ascend HBM。主机内存按设备分块，服务引擎与块之间存在绑定关系。一批请求可能命中多个引擎，同一引擎又可以用一个原生任务执行多项读取。HIXL 插件要保持现有的分块和合批效率，同时让 TE 独立获知每一项何时可以安全使用。
+SDK 从 Worker 读取权重或 KV 到 Ascend HBM 时，主机大块的分配设备决定可用的服务引擎。同一批请求可能跨越多个引擎，同一原生任务也可能覆盖多个原下标。`HixlTransport` 复用现有分块和引擎绑定策略，独立维护连接及原生异步组，使执行器可以分别确认每个区间的可见性和访问结束时间。
 
-| 序号 | 继承的设计目标 | 本模块的验收条件 | 阶段 |
+| 序号 | 目标 | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
 | 1 | 业务无需选择协议 | 调用方给出地址、段和长度即可读取，服务引擎选择与连接在插件内部完成 | 设备联调 |
 | 2 | 多个入口复用同一实现 | Worker 和独立应用复用登记与访问流程，原有配置下的引擎数、绑定和选路保持一致 | DataSystem 接入 |
@@ -84,21 +85,63 @@ flowchart LR
 | SDK 读取多个对象 | 已打开段，目标缓冲互不冲突，双方保留对象 | 每个成功项的全部字节在对应 HBM 范围可见 | 仅消费成功项，等待仍在途的项，保留其依赖资源 |
 | Worker 保留缓存重建 TE | 已停止旧访问，分配方持有有效映射 | 重建登记并重新发布，旧设备句柄不再使用 | 未确认注销时保留旧实例及内存，排空后重试 |
 
-### 3.2 用例总表
+### 3.2 独立应用拉取权重与故障隔离
+
+```mermaid
+flowchart LR
+    A["权重提供进程"] -->|登记主机大块| P["提供方 HixlTransport"]
+    B["推理进程"] -->|登记 HBM| Q["访问方 HixlTransport"]
+    Q -->|按授权读取| P
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 独立部署 | 两端各自初始化 TE，提供方登记现有大块，访问方打开段并提交多个 `READ` | 沿用设备归属与引擎绑定。应用按原请求编号读取结果，无需传入引擎标识 | 必要绑定失败时该批登记不发布，分配方持有尚未安全注销的内存 |
+| 多组并行 | 两组请求分别访问不同服务引擎，接收范围互不重叠 | 独立完成的组可先交付，成功项的 HBM 数据可见 | 访问未确认结束的组保持在途并隔离关联资源，不覆盖其他组的结果 |
+| 保留大块重建 | 应用持有有效分配，旧实例已排空并解除登记 | 新实例按相同归属重新登记并导出新属性 | 禁止用旧连接或旧设备句柄处理重建后的访问 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| UC1 | Worker、独立应用 | 启动、绑定、注销后重建 | 2 | 逐块登记并核验完整绑定集合 | IT1 |
-| UC2 | SDK | 多项读取按服务引擎合批 | 1、4 | 目标引擎选取与原下标关联 | IT2 |
-| UC3 | TE 执行器 | 一组异常，另一组可用 | 4 | 隔离受影响访问，独立保存可交付结果 | IT3 |
+| UC1 | Worker、独立应用 | 启动、绑定、注销后重建 | 2 | [逐块登记并核验完整绑定集合](#大块登记与访问) | IT1 |
+| UC2 | SDK | 多项读取按服务引擎合批 | 1、4 | [目标引擎选取与原下标关联](#构造任务与管理连接) | IT2 |
+| UC3 | TE 执行器 | 一组异常，另一组可用 | 4 | [隔离受影响访问，独立保存可交付结果](#hixl-故障隔离与逐项结果) | IT3 |
 
 ## 4. 方案设计
 
 ### 4.1 类图
 
+公开成员按 [`hixl_transport.h`](../api/transfer_engine/transport/hixl/hixl_transport.h) 的声明顺序排列。图中 `+` 表示 `public`。`HixlTransport` 为 `final` 类，构造函数为 `explicit`，析构函数及图中 11 个操作均覆盖 [`Transport`](Transport详细设计.md#41-类图) 的虚函数。`RegisterBuffer` 的 `attrs` 默认值为 `nullptr`。文件接口 `RegisterFile`、`UnregisterFile` 沿用基类默认实现，返回 `K_NOT_SUPPORTED`。
+
+#### 后端公开接口
+
 ```mermaid
 classDiagram
+    direction TB
+    class HixlTransport {
+        +HixlTransport(const std::string &configJson)
+        +~HixlTransport()
+        +Start() Status
+        +RegisterBuffer(const BufferDesc &buffer, Permission mode, Bytes *attrs) Status
+        +UnregisterBuffer(const BufferDesc &buffer) Status
+        +Query(const BatchID &batchId, RequestID id) Status const
+        +AllocateBatch(const BatchID &batchId, size_t requestCount) Status
+        +Submit(const BatchID &batchId, const std::vector~RequestID~ &ids, std::vector~Status~ &accepted) Status
+        +GetTransferStatus(const BatchID &batchId, RequestID id, std::optional~Completion~ &out) Status
+        +Cancel(const BatchID &batchId, RequestID id) Status
+        +FreeBatch(const BatchID &batchId) void noexcept
+        +Drain() Status
+        +Finalize() Status
+    }
     Transport <|-- HixlTransport
+```
+
+#### 后端内部协作关系
+
+```mermaid
+classDiagram
+    direction TB
     HixlTransport --> HixlTransferExecutor : 设备执行
     HixlTransport ..> HixlBatch : 按批次槽访问
     HixlBatch *-- HixlGroup : 兼容组
@@ -110,31 +153,13 @@ classDiagram
     HixlTransferExecutor *-- Region : regions_
     HixlTransferExecutor *-- Connection : connections_
     HixlTransferExecutor ..> HixlTransferTask
-    class HixlTransport {
-        +RegisterBuffer()
-        +Query()
-        +Submit()
-        +GetTransferStatus()
-    }
-    class HixlTransferExecutor {
-        -InitEngine()
-        -CheckAndConnect()
-        -RefreshConnection()
-    }
-    class HixlGroup {
-        members
-        nativeRequest
-    }
-    class HixlBatch {
-        results
-    }
 ```
 
 ### 4.2 开发视图
 
 模块声明见 [`hixl_transport.h`](../api/transfer_engine/transport/hixl/hixl_transport.h)。覆盖的接口遵循 [`transport.h`](../api/transfer_engine/transport/transport.h) 的入参、出参与完成约定。
 
-在 `transfer_engine/transport/hixl/` 实现 `HixlTransport` 和私有执行逻辑。`BUILD_ASCEND` 构建 `te_plugins/libtransport_hixl.so`，由 [Plugin](../plugin/详细设计.md) 按需加载。设备运行环境提供 CANN 和 HIXL。插件导出示意如下。
+`transfer_engine/transport/hixl/hixl_transport.h` 声明 `HixlTransport`，`hixl_transport.cpp` 实现接口与插件导出。设备执行逻辑由插件内的 `HixlTransferExecutor` 承担。`BUILD_ASCEND` 构建 `te_plugins/libtransport_hixl.so`，由 [Plugin](../plugin/详细设计.md) 按需加载。设备运行环境提供 CANN 和 HIXL。插件导出示意如下。
 
 ```cpp
 DS_EXPORT_PLUGIN(TransportFactory, "hixl", HixlTransport, AutoIfDevice("/dev/davinci[0-9]*"));
@@ -240,7 +265,9 @@ DataSystem 在相同配置下保持原有内存布局、引擎数量、绑定关
 
 #### UC2　按服务引擎合批与执行
 
-#### 构造任务与管理连接
+插件在确认逐项受理后，按目标引擎及任务兼容条件组织原生请求。每组保留原始请求下标，设备执行与用户等待共用同一组结果。
+
+##### 构造任务与管理连接
 
 [共用地址换算示例](Transport详细设计.md#ub-与-hixl-共用的地址换算)中，发起端 B 为 64 KiB 读取构造一项 `HixlTransferTask`。
 
@@ -254,7 +281,7 @@ DataSystem 在相同配置下保持原有内存布局、引擎数量、绑定关
 
 假设连接已同步到代次 7，新增的物理登记要求代次 8。`CheckAndConnect` 发现旧连接未覆盖新增登记，`RefreshConnection` 等待旧传输退出后刷新连接。执行时持有共享访问权直至对应访问结束。若只在已开放的范围内交付另一个 KV 块的位置，段权限不变，原有描述和物理登记仍可复用。支持元数据重同步的实现也可在后端内完成相同检查。
 
-#### 异步提交与任务推进
+##### 异步提交与任务推进
 
 1. **受理。** 插件准备足够的任务和结果容量。名额不足时直接拒绝尚未接管的项并返回 `K_TRY_AGAIN`。同批其他已接管的项继续推进。调用线程不等待 `available_`、建链或传输。
 2. **合批。** 保持设备顺序、内存块与引擎绑定以及已有调度策略。在同一本地与对端引擎、方向、内存传输类型和链路能力下，进一步确认时限与隔离条件兼容。若合批让一项到期时无法保护其他成员，投递前拆组。
@@ -264,7 +291,7 @@ DataSystem 在相同配置下保持原有内存布局、引擎数量、绑定关
 
 #### UC3　乱序完成与独立交付
 
-图中采用默认绑定，原下标 0 和 2 共用一条原生请求。下标 1 在另一引擎上独立推进，图中省略该组的重复调用。[逐项等待结果](#hixl-故障隔离与逐项结果)展示引擎 11 故障时宿主可使用哪些缓冲。
+图中采用默认绑定，原下标 0 和 2 共用一条原生请求。下标 1 在另一引擎上独立推进，图中省略该组的重复调用。[逐项等待结果](#hixl-故障隔离与逐项结果)列出引擎 11 故障时宿主仍可使用的缓冲。
 
 ```mermaid
 sequenceDiagram
@@ -435,15 +462,25 @@ TransferResult ReadBlock(TransferEngine &te, SegmentID segment, uint64_t address
 
 #### 接口映射
 
-| 接口 | 可复用的源码 | 适配器职责 |
+| 调用方与时机 | 接口与参数 | 本后端的处理 |
 | --- | --- | --- |
-| `Start` | `HixlTransport::Init`、`HixlTransferExecutor::InitEngine` | 准备设备上下文、引擎、工作队列和完成队列，按配置确认 FabricMem、BufferPool 或 RoceDirect 模式。接入已有内存时仅检查传输和登记所需的原生能力，分配和释放函数由分配方检查 |
-| `Query` | `HixlOptions`、本实例的登记记录、对端描述 | 检查本地设备、内存来源、执行角色、模式、方向和完整范围。声明直达的路径若无法保证直达，返回 `K_NOT_SUPPORTED` |
-| 本地 `RegisterBuffer` | `RegisterMemory`、`RegisterRegion`、`Covers`、引擎标识查询 | 按角色和模式建立本实例的注册。按授权发布引擎标识和登记代次。禁止为每个 KV 子区间重复注册大块内存 |
-| `AllocateBatch`、`FreeBatch` | 插件私有批次记录 | 保存原下标、组成员和原生句柄关联。TE 完成交接后释放剩余记录 |
-| `Submit` | 引擎选择、`CheckAndConnect`、原生 `TransferAsync` | 先决定逐项受理，在正确的设备上下文按兼容组异步提交，不等待名额或连接 |
-| `GetTransferStatus` | HIXL 原生状态查询、故障隔离和内部访问确认 | 插件按原生请求统一推进，TE 按原下标读取成员结果。原生终态只消费一次 |
-| `Cancel / Drain / UnregisterBuffer / Finalize` | `UnregisterMemory`、`IsQuarantined`、`Shutdown` | 单项取消不得断开共享连接。`Drain()` 启动排空，保留完成通道。收齐终态后通过原引擎注销，`Finalize()` 最后等待本实例的工作线程退出，再释放引擎引用。访问仍不确定时隔离相关资源并报告故障 |
+| TE 每实例启动一次 | `Start()` | 复用 `HixlTransport::Init`、`HixlTransferExecutor::InitEngine`。准备设备上下文、引擎、工作队列和完成队列，按配置确认 FabricMem、BufferPool 或 RoceDirect 模式。接入已有内存时仅检查传输和登记所需的原生能力，分配和释放函数由分配方检查 |
+| 段管理按本地登记范围调用 | `RegisterBuffer(buffer, mode, attrs)` | 复用 `RegisterMemory`、`RegisterRegion`、`Covers`、引擎标识查询。按角色和模式建立本实例的注册。按授权发布引擎标识和登记代次。禁止为每个 KV 子区间重复注册大块内存 |
+| 执行器按候选、按项查询 | `Query(batchId, id) const` | 复用 `HixlOptions`、本实例的登记记录、对端描述。检查本地设备、内存来源、执行角色、模式、方向和完整范围。声明直达的路径若无法保证直达，返回 `K_NOT_SUPPORTED` |
+| 执行器每批首次选中本实例时一次 | `AllocateBatch(batchId, requestCount)` | 创建 `HixlBatch` 并安装到私有槽。受理后再关联原下标、组成员及原生句柄，后续追加共用 |
+| 执行器按组选定原下标，可追加 | `Submit(batchId, ids, accepted)` | 复用现有引擎选择逻辑、`CheckAndConnect`、原生 `TransferAsync`。先决定逐项受理，在正确的设备上下文按兼容组异步提交，不等待名额或连接 |
+| 执行器按已受理项并发查询 | `GetTransferStatus(batchId, id, out)` | 复用 HIXL 原生状态查询、故障隔离和内部访问确认。插件按原生请求统一推进，TE 按原下标读取成员结果。原生终态只消费一次 |
+| 执行器请求取消单项 | `Cancel(batchId, id)` | 仅请求停止指定项，不断开共享连接。不支持独立停止时返回 `K_NOT_SUPPORTED` |
+| TE 退出，停止派发后 | `Drain()` | 发起排空并保留完成通道，继续查询既有原生请求 |
+| 执行器在该批最后一次后端调用退出后 | `FreeBatch(batchId) noexcept` | 交接全部已接管项后释放组关联和稳定结果，不能再次消费原生终态 |
+| 段管理撤销原登记时 | `UnregisterBuffer(buffer)` | 复用 `UnregisterMemory`、`IsQuarantined`。通过原引擎注销。尚有不确定访问时隔离相关资源并报告故障 |
+| TE 后台线程完成批次和登记清理后一次 | `Finalize()` | 复用 `Shutdown`。等待本实例的工作线程退出，再释放引擎引用 |
+
+除 `FreeBatch` 返回 `void` 外，各接口均返回 `Status`。`attrs` 为可选输出，`mode` 为提供方授予对端的访问上限。`requestCount` 是原批大小，`accepted[j]` 对应 `ids[j]`。`Submit` 调用失败时本次未接管任何项且输出为空。调用成功时逐项检查 `accepted`。队列满的项返回 `K_TRY_AGAIN`，不重提、不换路。
+
+每次成功的 `AllocateBatch` 对应一次非阻塞的 `FreeBatch`，即使后续所有项均被拒绝也须配对。建批失败由插件回滚，本次不调用 `Submit` 和 `FreeBatch`。
+
+`GetTransferStatus` 成功且 `out` 为空表示仍在途。查询失败不能据此释放引用。`Drain` 非阻塞地启动排空。正常运行时可独立回收批次或注销登记，无需先退出实例。注销尚未完成时返回 `K_NOT_READY` 并保留登记。并发调用、超时和回收规则见 [Transport 接口契约](Transport详细设计.md#54-transport-接口契约)。
 
 ### 5.2 部署与初始化参数
 
@@ -508,27 +545,33 @@ HIXL 保留现有的故障隔离范围。每个原生任务关联其覆盖的原
 
 ## 7. 落地步骤
 
-| 阶段 | 端或组件 | 前置依赖与交付 | 完成判据 |
-| --- | --- | --- | --- |
-| P1 插件接入 | HixlTransport | 接通插件加载、配置核验、角色和设备选择 | UT1 通过，目标配置下引擎数与 SDK 复用符合约定 |
-| P1 登记与连接 | HixlTransferExecutor | 分离外部内存登记与原生分配，完成逐块绑定、回滚和注销 | UT2、IT1 通过，保留对象重建后可读 |
-| P1 异步执行 | HixlTransport | 接入原生异步提交、逐项完成和隔离 | UT3、UT4、IT2、IT3 通过，满足时限与访问保证后开放对应路径 |
-| P1 联调 | 同版本 SDK 与 Worker | 对照现有配置下的引擎选择与合批 | 按 8.3 验证端到端时延。切换或回退前排空旧实例，禁止混用旧登记 |
+| 阶段 | 端或组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| P1 插件接入 | HixlTransport | 接通插件加载、配置核验、角色和设备选择 | 加载器、CANN 与 HIXL | UT1 通过，目标配置下引擎数与 SDK 复用符合约定 |
+| P1 登记与连接 | HixlTransferExecutor | 分离外部内存登记与原生分配，完成逐块绑定、回滚和注销 | 引擎初始化、外部大块描述 | UT2、IT1 通过，保留对象重建后可读 |
+| P1 异步执行 | HixlTransport | 接入原生异步提交、逐项完成和隔离 | 已登记引擎与原生异步接口 | UT3、UT4、IT2、IT3 通过，满足时限与访问保证后开放对应路径 |
+| P1 联调 | 同版本 SDK 与 Worker | 对照现有配置下的引擎选择与合批 | 通过异常验证的设备插件 | 按 8.3 验证端到端时延。切换或回退前排空旧实例，禁止混用旧登记 |
 
 ## 8. 测试方案
 
 ### 8.1 单元测试（UT）
 
-以下为拟建测试文件，按列出的分支和并发顺序检查覆盖情况。
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
 
-| 文件 | 用例 | 方法与断言 |
-| --- | --- | --- |
-| `tests/ut/transfer_engine/hixl_options_test.cpp` | UT1 绑定和容量 | 参数化设备数、重复编号、乱序列表和容量。校验失败不调整容量或改选设备 |
-| `tests/ut/transfer_engine/hixl_transfer_executor_test.cpp` | UT2 引擎和连接 | 模拟同实例代次 7 到 8、相同地址的实例重启。核验刷新期间无旧访问被提前断开 |
-| `tests/ut/transfer_engine/hixl_transport_test.cpp` | UT3 受理与查询 | 模拟名额不足、终态仅能消费一次、反向并发读取、重复读取和单项取消。核对每项只交接一次 |
-| `tests/ut/transfer_engine/hixl_transport_test.cpp` | UT4 退出与故障 | 注入绑定中途失败、回滚失败和 DMA 未停止。验证保留危险范围引用，无分配器内存释放调用 |
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `hixl_options_test.cpp` | UT1 绑定和容量 | 参数化设备数、重复编号、乱序列表和容量 | 校验失败不调整容量或改选设备 | 默认与显式配置、非法设备与容量 |
+| `hixl_transfer_executor_test.cpp` | UT2 引擎和连接 | 模拟同实例代次 7 到 8、相同地址的实例重启 | 核验刷新期间无旧访问被提前断开 | 换代、同址重启和旧连接退出 |
+| `hixl_transport_test.cpp` | UT3 受理与查询 | 模拟名额不足、终态仅能消费一次、反向并发读取、重复读取和单项取消 | 核对每项只交接一次 | 按组接管、按项交接与并发读取 |
+| `hixl_transport_test.cpp` | UT4 退出与故障 | 注入绑定中途失败、回滚失败和 DMA 未停止 | 验证保留危险范围引用，无分配器内存释放调用 | 初始化回滚及未确认安全的隔离路径 |
 
 ### 8.2 集成与系统测试（IT / ST）
+
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 2 | 按现有设备列表与容量初始化，登记后重建 | 分别验证默认、显式按设备及全量绑定，注入部分失败 | 大块、引擎与绑定次数对齐现有实现，失败可回滚或隔离 |
+| IT2 | UC2，目标 1、4 | 多引擎按兼容性合批 | 交错组间完成，重复查询原下标 | 每个原生终态只消费一次，成员结果按原下标分别可查 |
+| IT3 | UC3，目标 4 | 不同引擎并发执行 | 一组异常，延迟访问结束确认 | 未确认访问保留引用，其他组独立完成 |
 
 #### IT1　UC1 大块登记、回滚和重建
 

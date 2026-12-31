@@ -1,18 +1,19 @@
 # SegmentManager 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | P0 主机内存与模拟存储，P1 设备内存，多设备与单边访问按后端验收 |
 | 前置 | [TransferEngine 总体详细设计](详细设计.md) · [段与地址](概要设计.md#segment-与-segmentid) · [控制通道](ControlPlane详细设计.md) |
 
 ## 1. 需求背景与目标
 
-Worker 登记了一块 1 GiB 的内存，SDK 持续访问其中不同的 4 MiB 对象。传输前需要迅速确定地址落在哪一块、哪些后端可用、对端是否仍允许访问。若 Worker 新增大块或重启，SDK 还需要判断缓存的描述是否可用。
+Worker 可在一块 1 GiB 的已登记内存中连续分配 4 MiB 对象。若每次访问都重新探测内存或交换整段描述，固定开销将随请求数增长。若只缓存地址，新增大块和同址重启又会使旧记录失效。
 
 `SegmentManager` 在每个 TE 实例中维护本地登记与已打开的对端段。它把请求解析为受保护的访问范围，供 [TransferExecutor](TransferExecutor详细设计.md) 选路。对象分配、版本和复用时机仍由宿主管理。
 
-| 序号 | 继承的设计目标 | 本模块的验收条件 | 阶段 |
+| 序号 | 目标 | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
 | 1 | 业务无需选择协议 | 登记后得到可用能力，打开段不建链，重复命中不再次探测 | P0、P1 |
 | 3 | 统一内存与存储访问 | 同一段可定位不同成员，越界和越权均在数据投递前拒绝 | P0 模拟，存储专项 |
@@ -91,11 +92,26 @@ flowchart LR
 | SDK 打开并写入 | 持有业务预留，获得目标地址和长度 | SDK 取得本地句柄，提交 `WRITE`。TE 复用覆盖该对象的大块 | 明确越界或越权时拒绝该项。仅查新条件满足时异步获取快照 |
 | Worker 注销池 | 先停止交付和重试 | 整批注销成功，原池可留给新实例 | 忙时保持整批停用，保留原实例与大块，稍后重试 |
 
-### 3.2 用例总表
+### 3.2 外部内存登记、扩容与注销
+
+```mermaid
+flowchart LR
+    A["推理进程"] -->|登记外部范围| S["本端 SegmentManager"]
+    W["Worker"] -->|追加或注销大块| P["提供方 SegmentManager"]
+    S -.->|按需获取描述| P
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 外部内存登记 | 调用方持有张量，向本端 TE 提交地址和长度列表 | 同一批全部核验成功后发布，未提供的必要属性在本地补查 | 一块失败则回滚本批新增登记，已生效批次保持可用 |
+| 新增内存 | Worker 登记新大块并发布可访问地址，SDK 已持有段句柄 | 已授权范围继续命中。新地址完全未命中时按需刷新，同一段复用授权 | 部分越界或权限不足直接拒绝。实例变化后重新核验授权 |
+| 关闭或注销 | 访问方关闭最后一个引用，或提供方按原批次注销 | 对应访问排空后释放段引用或原生登记 | 忙时返回 `K_NOT_READY`。关闭保留打开引用，注销保持停用，调用方继续保留原资源 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
-| UC1 | Worker | 多块内存登记 | 1 | [整批登记与回滚](#登记和注销已有内存) | IT1 |
+| UC1 | Worker、推理进程 | 受管大块与外部内存登记 | 1 | [整批登记与回滚](#登记和注销已有内存) | IT1 |
 | UC2 | SDK | 打开段并反复访问 | 1、3 | [段发布](#发布与授权)、[范围查找](#属性核验与范围查找)、[存储成员](#段与文件成员) | IT2 |
 | UC3 | SDK、Worker | 新增内存或同址重启 | 5 | [关闭与刷新](#段引用的关闭与刷新) | IT3 |
 | UC4 | 资源所有者 | 访问与注销竞争 | 1、5 | [按批次注销](#按原批次注销与变更权限) | IT4 |
@@ -104,21 +120,36 @@ flowchart LR
 
 ### 4.1 类图
 
-本模块有 **1 个核心类、3 个内部结构体和 1 个状态枚举**。两张表由一个 `SegmentManager` 维护。`MemoryDesc`、`BufferDesc`、`Request` 和 `SegmentID` 沿用已有定义。下文的内部字段和方法描述实现分工，调用方只使用 TE 公开接口。
+本模块有 **1 个核心类、3 个内部结构体和 1 个状态枚举**。每个 `SegmentManager` 维护本地登记表和对端段表。`MemoryDesc`、`BufferDesc`、`Request` 和 `SegmentID` 沿用已有定义。下文的内部字段和方法描述实现分工，调用方只使用 TE 公开接口。
+
+公开成员按 [`segment_manager.h`](../api/transfer_engine/core/segment_manager.h) 的声明顺序排列。图中 `+` 表示 `public`。内部两种 `RegisterMemory` 均要求传入 `mode`，缺省权限由 TE 入口填入。
 
 ```mermaid
 classDiagram
+    direction TB
     class SegmentManager {
-        +RegisterMemory(desc, mode) Status
-        +OpenSegment(peer, out) Status
-        +ResolveMemory(request, source, target, refresh) Status
-        +ExportSegmentDesc(out) Status
-        +UnregisterMemory(desc) Status
-        +CloseSegment(segment) Status
+        +RegisterMemory(const MemoryDesc &desc, Permission mode) Status
+        +UnregisterMemory(const MemoryDesc &desc) Status
+        +RegisterMemory(const std::vector~std::pair~void *#44; size_t~~ &ranges, Permission mode) Status
+        +UnregisterMemory(const std::vector~std::pair~void *#44; size_t~~ &ranges) Status
+        +RegisterStorage(const StorageDesc &desc, Permission mode) Status
+        +UnregisterStorage(const StorageDesc &desc) Status
+        +OpenSegment(const std::string &peer, SegmentID &out) Status
+        +CloseSegment(SegmentID segment) Status
+        +ExportSegmentDesc(std::string &out) Status const
+        +ResolveMemory(const Request &request, std::shared_ptr~const BufferDesc~ &source, std::shared_ptr~const BufferDesc~ &target, bool &refresh) Status
     }
+```
+
+#### 登记与快照的引用关系
+
+```mermaid
+classDiagram
+    direction TB
     class LocalRegistration {
         +RegistrationState state
         +Permission mode
+        +std::vector~std::shared_ptr~const BufferDesc~~ blocks
     }
     class RegistrationState {
         <<enumeration>>
@@ -129,21 +160,22 @@ classDiagram
     }
     class PeerSegment {
         +SegmentID id
-        +string peer
+        +std::string peer
         +size_t opens
         +uint64_t queryEpoch
+        +std::shared_ptr~const SegmentSnapshot~ current
     }
     class SegmentSnapshot {
-        +string instanceId
+        +std::string instanceId
         +uint64_t version
+        +std::vector~std::shared_ptr~const BufferDesc~~ buffers
     }
     SegmentManager *-- LocalRegistration : 本地批次
-    SegmentManager *-- PeerSegment : 远端句柄表
-    SegmentManager --> SegmentSnapshot : 发布本地快照
+    SegmentManager *-- PeerSegment : 远端句柄
     LocalRegistration --> RegistrationState
-    PeerSegment --> SegmentSnapshot : 当前授权描述
-    SegmentSnapshot --> BufferDesc : 按基址排序
-    TransferExecutor ..> SegmentManager : 获取访问引用
+    PeerSegment --> SegmentSnapshot : 当前授权版本
+    LocalRegistration --> BufferDesc : 本地块
+    SegmentSnapshot --> BufferDesc : 只读范围
 ```
 
 ### 4.2 开发视图
@@ -160,7 +192,7 @@ transfer_engine/
 └── transport/                  原生登记与撤权
 ```
 
-建议在 `core/` 内实现并编入 `libtransfer_engine.so`。沿用现有登记表的范围核验能力，本地表和对端表各自维护生命周期。内部类型无需安装到用户头文件，也不独立生成动态库。
+本模块在 `transfer_engine/core/` 内实现并编入 `libtransfer_engine.so`。沿用现有登记表的范围核验能力，本地表和对端表各自维护生命周期。内部类型无需安装到用户头文件，也不独立生成动态库。
 
 ### 4.3 关键交互
 
@@ -230,40 +262,7 @@ sequenceDiagram
 
 **登记准备的待评审边界。** 后端用 [`K_NOT_READY` 和 `K_TRY_AGAIN`](Transport详细设计.md#内存和文件注册) 区分已接管与未接管。同步登记的准备预算和预算耗尽时对调用方返回的错误仍需确认。未接管时可在本轮预算内退避重试，不能另起一轮计时。此处不能借用数据请求的 `timeoutUs` 或控制查询时限，也不能把准备中判作成功。
 
-###### 属性核验与范围查找
-
-| 核验结果 | 处理 |
-| --- | --- |
-| 必要的登记操作已发现可靠属性冲突 | 仅比较同一范围、地址域和设备编号体系中的同一属性。确有冲突时整批返回 `K_INVALID`，报告下标、字段和双方值。无需新增独立比对流程 |
-| 基本类型或地址域无法确定 | 整批返回 `K_INVALID`，不将未知地址推定为普通 DDR |
-| 仅缺少原分配设备 | 外部地址已确定为 HBM 且地址域明确时，仅排除要求预先知道设备号的路径。可独立完成原生注册的后端按实际结果判断。受管 FabricMemory 直接采用分配器给出的逻辑设备 3，即使登记线程当前设备为 7 |
-| 探测器不适用或缺少可选信息 | 继续核验其他适用路径。未知地址不能推断成普通 DDR，未知 NUMA 位置不启用亲和性偏好 |
-| 实际探测失败 | 返回原错误和对应范围，禁止将失败解释成不支持或用默认值掩盖 |
-
-`SegmentManager` 为本地段和每份已校验的远端快照分别维护按基址升序排列的只读向量。本地查找同时检查就绪范围和未解除的占位。新快照的发布与对应占位的移除对查找方原子可见。查本地 `source` 时使用本实例索引，查远端 `targetOffset` 时先解析 `SegmentID`。远端数值地址不交给本机 `Platform` 探测。
-
-1. 用 `upper_bound` 找到首个基址大于起点的记录，检查它的前驱。先排除零长度与地址溢出，再以 `offset = 起点 - 基址`、`offset < size && length <= size - offset` 判断完整覆盖。一次请求须落在同一块内。
-2. 前驱未覆盖起点时还需检查后继。若起点落在空隙，但末端进入后继，仍为越界。只有与所有登记及占位完全无交集的本地普通 DDR 可走[未登记缓冲路径](#发起方缓冲的登记要求)。远端内存完全未命中时按[段刷新规则](#段引用的关闭与刷新)查新。
-3. 同一批次可在同一快照中复用最近命中的记录。提交前仍须检查代次、方向及撤销状态并取得访问引用。
-
-例如，`[0x1000, 0x2000)` 和 `[0x2000, 0x3000)` 可以相邻登记。`[0x1f00, 0x2100)` 横跨两块，`[0x0f00, 0x1100)` 从空隙进入第一块，两项均拒绝。
-
-主机位置的压缩与查询由 [Platform 的 NUMA 提示规则](Platform详细设计.md#主机内存的-numa-提示)定义。未登记的普通主机缓冲无需构造临时 `BufferDesc`。
-
-###### 登记结果的使用
-
-**打开段时一次取得远端元数据。** `OpenSegment` 通过控制通道取得本次授权覆盖的全部内存描述、访问凭据及有效期。TE 核验后将描述保存在本地，关联到 `SegmentID`。此时不选路、不建立数据连接，也不导入原生资源。首次传输选中后端后才使用这些描述准备设备访问，见[远端内存段的按需导入](UB详细设计.md#远端内存段的按需导入)。
-
-| TE 选路所需的信息 | `RegisterMemory` 取得的本地信息 | `OpenSegment` 取得的远端信息 |
-| --- | --- | --- |
-| 地址与边界 | 本地登记的基址、长度、地址域和对端访问模式 | 对端发布地址、授权范围、读写权限和有效期 |
-| 介质与位置 | 主机内存的 NUMA 选路提示，或设备内存所属设备 | 提供方发布的相同位置属性，按远端节点的拓扑解释 |
-| 后端能力 | 各个 `Transport` 对该内存的准备状态及限制 | 提供方对该范围可用的 `Transport`、访问限制及后端导出的访问凭据 |
-| 有效性 | 登记实例与代次 | 提供方实例、段描述版本与成员登记代次 |
-
-远端描述由 TE 持有。宿主交付业务地址和长度，后端私有凭据、连接和设备句柄无需交给应用。
-
-**提交阶段才选择路径并按需建链。** `TransferSync` 和 `TransferAsync` 用 `source` 和 `length` 判断[本地缓冲的可用路径](#发起方缓冲的登记要求)，按段句柄和目标位置找到目标描述。TE 匹配两端能力，按[选路与调度](TransferExecutor详细设计.md#选路与调度)选择首个可执行的后端。只有选中的路径可以触发建链。后端复用有效连接，首次使用或连接失效时才建立连接。
+登记属性的核验依据、范围索引和发布条件见[属性核验与范围查找](#属性核验与范围查找)及[登记结果的使用](#登记结果的使用)。
 
 ##### 发起方缓冲的登记要求
 
@@ -417,73 +416,13 @@ sequenceDiagram
 
 **退出。** TE 停止对外受理后，先拒绝新授权、刷新和引用，再等待执行器交还访问引用。需要在进程内回收大块的宿主须于 `Finalize` 前完成显式注销。余下清理遵循[实例退出次序](详细设计.md#实例隔离与退出)。进程重启后本地句柄及原生记录不持久化。
 
-##### 段与文件成员
+##### 段内存储定位
 
 访问方按 `targetId` 找到段，再用 `Location.locId` 解析存储实例和登记条目。目录内使用 `Location::File` 的非零 `fileId` 区分同偏移的不同文件。命名空间由条目直接定位，`member` 为 `std::monostate`。多个区间可复用同一成员的后端登记。
 
 **按存储实例限定对端访问方向。** `RegisterStorage` 和 `RegisterMemory` 使用相同的 `Permission`。例如，Worker 用 `workerTe.RegisterStorage(storage.Describe(), Permission::RDONLY)` 登记只向对端开放读取的缓存实例，SDK 只可读取获准的文件或命名空间区间。省略 `mode` 时使用 `RDWR`。TE 取登记模式与 `StorageDesc` 各条目访问约束的交集。控制通道核验整段授权。只读条目仍然只读，同机直写、远端直连和 Worker 代写均遵守相同限制。
 
-###### 登记、打开与对象分配
-
-以 SDK 写入 Worker 管理的 SSD 为例。Worker 通过 `StorageAllocator::Create(type, capacity, extraArgs, out)` 创建分配器，具体实现解析 JSON 配置。初始化完成后，`storage.Describe()` 直接返回 `StorageDesc`。TE 持有该描述的不可变副本，自行维护登记代次和后端能力。
-
-| 时机 | 提供方 Worker | 访问方 SDK |
-| --- | --- | --- |
-| 资源登记 | 导出[存储实例描述](../allocator/StorageAllocator详细设计.md#创建实例与登记)，调用 `workerTe.RegisterStorage(desc)`。需要代写时由 Worker 准备并登记中转区 | 通过 `sdkTe.RegisterMemory` 登记发送缓冲 |
-| `OpenSegment` | 核验访问方身份与整段授权，交付包含各登记有效权限的快照 | 取得 `workerSeg`，将获准的存储描述和权限缓存在该段内。无需重复登记 Worker 的存储 |
-| `Create` | 在已开放的可写范围内选择位置并保留原分配。返回预留标识和有效区间 | 从响应取得 `Location` 和获准范围。新文件位于已开放的目录内时沿用原句柄，区间不改变读写权限 |
-| `TransferSync / TransferAsync` | 保持原分配有效。代写时 Worker 提供已登记的中转槽，Worker TE 执行存储 I/O | SDK 在有效预留内提交请求。SDK TE 根据 `workerSeg`、`location` 和本地内存范围选路，逐项报告结果 |
-| `Publish` 或放弃 | 按预留标识核对版本、授权和完成情况，确认旧写入停止后发布或回收 | 仅在完整写入后申请发布。结果未知时保留并核对同一次预留 |
-
-提供方只导出 `StorageDesc` 中获准共享的信息，并补充本机的候选后端及访问限制。`OpenSegment` 校验提供方实例、登记代次和授权，缓存下列元数据。涉及可达性的描述是候选能力，最终可执行性由实际执行节点核验。
-
-| 范围 | 打开段时交换 | 每次分配或首次访问时补充 |
-| --- | --- | --- |
-| 存储实例 | 供 TE 核验的实例身份和内部编号、各条目原编号、类型、可访问范围、权限、登记代次及候选后端 | 具体位置和有效长度。预留标识由 DataSystem 管理 |
-| 本地文件 | 获准的根目录标识、命名规则、同机访问条件、文件 I/O 限制及中转能力 | 目录内的 `fileId` 和授权区间。选定路径后核验并打开或复用本进程句柄 |
-| NVMe | 子系统 NQN、NSID、稳定身份、逻辑块大小、授权窗口及获准访问的路径 | 按本次偏移和长度校验对齐。选中后连接或复用控制器，复核设备身份和几何参数 |
-| 内存 | [内存登记描述](#登记和注销已有内存)中的地址、介质、拓扑、读写权限和候选能力 | 本次对象或中转槽的地址和长度 |
-
-打开段不扫描目录，不为每个候选后端开文件、连接设备或预留对象空间。新建文件或新分配的区间落在已开放范围内时可复用段句柄。新增存储实例或权限变化按[段引用的关闭与刷新](#段引用的关闭与刷新)处理。
-
-**登记。** 同一 TE 对同一实例重复登记等价描述且权限模式相同时，结果幂等。描述为空、范围或模式无效、同一实例的描述或模式冲突时返回 `K_INVALID`，已有登记保持不变。登记失败回滚新增状态。
-
-**注销。** 调用 `UnregisterStorage(desc)` 时可传登记时的描述、它的副本，或同一实例再次调用 `Describe()` 得到的等价描述。TE 按描述中封装的实例身份和登记内容匹配，忽略 C++ 对象地址。分配或归还单个区间不改变实例描述。未登记或描述不匹配时返回 `K_INVALID`，已有登记保持不变。匹配后 TE 停止接收该实例的新访问并撤销发布。若仍有访问在途，返回 `K_NOT_READY`，宿主保持资源有效并在排空后用同一描述重试。注销成功只解除本机 TE 的登记，原分配仍由宿主管理。
-
-**访问本实例的 SSD。** 对应[分配器协作示例](概要设计.md#与内存和-ssd-分配器协作)，A 将已登记的内存 `src` 中的 64 MiB 写入自己管理的存储。`location` 指向第二块盘上的文件，分配起点为文件内 12 MiB。访问本实例使用 `LOCAL_SEGMENT`。
-
-```cpp
-Request req{Request::OpCode::WRITE, src, LOCAL_SEGMENT, 12 * 1024 * 1024, 64 * 1024 * 1024};
-req.location = location;
-auto result = te.TransferSync({req});
-```
-
-###### 实例登记与成员复用
-
-`StorageDesc` 描述分配器已经管理的范围。`FileDesc` 是执行方 TE 提供给后端的具体文件或块设备描述。以下示例在同一个执行 TE、相同登记代次和兼容权限下比较复用范围。
-
-| 存储实例 | 业务交付的位置 | 执行方 TE 解析的成员 |
-| --- | --- | --- |
-| S1 管理两块盘，尚未分配文件 | 无 | 已有一份 `StorageDesc`，此时无需构造 `FileDesc` |
-| S1 管理的两个目录下各有一个 `bucket_42.data` | A、B 在第一块盘的文件中，C 在第二块盘的文件中 | 三笔 `Allocation` 对应两个 `Location`。A 和 B 共用同一文件的 `FileDesc`，C 使用另一份描述 |
-| S2 管理两个 NVMe 命名空间 | D、E 位于第一个窗口的不同偏移，F 位于第二个窗口 | D、E 可共用一个 `BLOCK_DEVICE` 成员，F 使用另一个成员。通过不同路径访问同一命名空间时，后端分别管理连接和队列 |
-
-发现文件缺失或成员映射冲突时，TE 停止使用受影响的记录，其他有效成员和根目录登记可继续使用。即便实例只对应一个成员，`FileDesc` 中的段句柄、登记代次和可访问性仍由执行方 TE 确定。不同进程各自维护本机描述。执行端的 Transport 自行决定原生句柄的复用与释放。保留 `FileDesc` 时，底层文件可以处于关闭状态。参见[后端资源描述](Transport详细设计.md#资源描述位置和有效期)。
-
-###### 从 Request 到文件或块命令
-
-1. **确定资源。** 先读取 `location.locId` 最高 4 位的格式版本，未知版本直接拒绝。按[对应版本的布局](../allocator/StorageAllocator详细设计.md#分配结果与存储成员)校验保留位并解析实例编号和条目编号，再在 `request.targetId` 指向的段中查找匹配的描述。目录条目要求 `member` 为 `Location::File` 且 `fileId` 非零，命名空间条目要求 `member` 为 `std::monostate`。核对提供方、实例代次、受管目录与文件编号或命名空间身份，并按段内已确认的权限校验方向。缺少匹配项时拒绝访问，禁止改查其他段或本机同名文件。
-2. **确定范围。** `request.targetOffset` 从文件或整个命名空间起点计算。先验证 `request.targetOffset >= file.baseOffset`，再计算 `delta = request.targetOffset - file.baseOffset`。要求 `length > 0`、`delta <= file.capacity`、`length <= file.capacity - delta`，同时检查绝对位置计算溢出和本次授权范围。TE 无需知道原始分配的起点。
-3. **筛选后端。** 依据登记和执行位置解析 `FileDesc`，根据 `source` 和长度找到 `BufferDesc`。TE 用 `Query` 只读检查方向、内存类型、设备可达性、实际偏移、长度和对齐。登记阶段只能确定候选能力。需要补充静态属性时在 `Query` 外准备本地信息，不逐个连接候选后端。
-4. **准备并提交。** TE 准备或复用本地登记，为选中的实例按需建批。`Submit` 快速返回逐项受理结果。后端取得所需文件句柄、命名空间或队列并异步执行。TE 通过 `GetTransferStatus` 确认访问结束和数据可见。详见[位置换算](Transport详细设计.md#位置换算)。
-
-**文件。** 本地盘登记覆盖一组由 `StorageAllocator` 独占管理的缓存目录。例如，`locId` 指向实例 S1 的第二个目录，`fileId` 为 42。TE 在这个目录内按登记的命名规则解析到 `bucket_42.data`。同机直写时由 SDK 端映射到获准访问的目录，代写时由 Worker 端在本机解析。两者都只打开已有文件，检查受管目录边界、成员映射、登记代次与访问权限。目标缺失时返回 `K_NOT_FOUND`，不得创建、截断文件或改用其他目录的同名文件。
-
-**文件身份核验。** 目录内的文件编号由分配器生成，删除后不复用。传输契约以[目录独占和编号规则](../allocator/StorageAllocator详细设计.md#分配结果与存储成员)为前提。Transport 可以对实际打开的句柄增加身份核验，发现不匹配时须在读写前拒绝该项。通用接口不保证识别绕过分配器的任意同名替换。并发请求如何共享句柄见[文件与设备句柄的复用](Transport详细设计.md#文件与设备句柄的复用)。
-
-**命名空间。** 一个实例可登记多个命名空间窗口。`locId` 中的 `entryIndex` 选择窗口，`Request.targetOffset` 从整个命名空间的起点计算。块后端根据登记核验命名空间身份和逻辑块大小。NVMe-oF 是访问同一命名空间的一种方式。普通文件的字节偏移不能直接换成磁盘 LBA。
-
-**授权与错误。** 业务层按版本和分配代次固定空间，只向访问方交付获准区间。区间来自提供方 `StorageAllocator` 的有效分配，可由本地应用持有或由对端交付。`Location` 的副本不授予归还权。持有位置本身不能代替执行方的权限检查。直接访问必须受存储本身的访问控制或可信执行环境约束。校验失败按[批次与受理](TransferExecutor详细设计.md#批次与受理)和[错误处理](详细设计.md#错误处理)报告。
+登记、分配与访问使用不同的标识。完整示例见[段与文件成员](#段与文件成员)。
 
 ### 4.4 模块依赖图
 
@@ -543,6 +482,41 @@ struct PeerSegment {
 - **本地登记。** `PREPARING → READY → REVOKING` 是正常路径。占位失败不调用插件。部分失败撤销已接管的注册任务，无法确认清理完成时转入 `ISOLATED`，其他批次继续服务。
 - **获取与释放。** 解析两端时检查同代记录并取得访问引用，失败时释放临时引用。`std::shared_ptr` 只保持描述及关联状态存活，不能只凭 `use_count()` 判断设备排空。实际访问结束并交付该项终态后，执行器可释放该项引用，无需等待应用销毁 `BatchID`。
 - **关闭与刷新。** 表内在同一临界区检查当前映射、代次和撤销状态。离锁后发起慢调用，回表时复核句柄、实例、轮次和授权。旧快照只能供已取得相应访问引用的操作收尾。等待者分别遵守各自截止点。
+
+#### 属性核验与范围查找
+
+| 核验结果 | 处理 |
+| --- | --- |
+| 必要的登记操作已发现可靠属性冲突 | 仅比较同一范围、地址域和设备编号体系中的同一属性。确有冲突时整批返回 `K_INVALID`，报告下标、字段和双方值。无需新增独立比对流程 |
+| 基本类型或地址域无法确定 | 整批返回 `K_INVALID`，不将未知地址推定为普通 DDR |
+| 仅缺少原分配设备 | 外部地址已确定为 HBM 且地址域明确时，仅排除要求预先知道设备号的路径。可独立完成原生注册的后端按实际结果判断。受管 FabricMemory 直接采用分配器给出的逻辑设备 3，即使登记线程当前设备为 7 |
+| 探测器不适用或缺少可选信息 | 继续核验其他适用路径。未知地址不能推断成普通 DDR，未知 NUMA 位置不启用亲和性偏好 |
+| 实际探测失败 | 返回原错误和对应范围，禁止将失败解释成不支持或用默认值掩盖 |
+
+`SegmentManager` 为本地段和每份已校验的远端快照分别维护按基址升序排列的只读向量。本地查找同时检查就绪范围和未解除的占位。新快照的发布与对应占位的移除对查找方原子可见。查本地 `source` 时使用本实例索引，查远端 `targetOffset` 时先解析 `SegmentID`。远端数值地址不交给本机 `Platform` 探测。
+
+1. 用 `upper_bound` 找到首个基址大于起点的记录，检查它的前驱。先排除零长度与地址溢出，再以 `offset = 起点 - 基址`、`offset < size && length <= size - offset` 判断完整覆盖。一次请求须落在同一块内。
+2. 前驱未覆盖起点时还需检查后继。若起点落在空隙，但末端进入后继，仍为越界。只有与所有登记及占位完全无交集的本地普通 DDR 可走[未登记缓冲路径](#发起方缓冲的登记要求)。远端内存完全未命中时按[段刷新规则](#段引用的关闭与刷新)查新。
+3. 同一批次可在同一快照中复用最近命中的记录。提交前仍须检查代次、方向及撤销状态并取得访问引用。
+
+例如，`[0x1000, 0x2000)` 和 `[0x2000, 0x3000)` 可以相邻登记。`[0x1f00, 0x2100)` 横跨两块，`[0x0f00, 0x1100)` 从空隙进入第一块，两项均拒绝。
+
+主机位置的压缩与查询由 [Platform 的 NUMA 提示规则](Platform详细设计.md#主机内存的-numa-提示)定义。未登记的普通主机缓冲无需构造临时 `BufferDesc`。
+
+#### 登记结果的使用
+
+**打开段时一次取得远端元数据。** `OpenSegment` 通过控制通道取得本次授权覆盖的全部内存描述、访问凭据及有效期。TE 核验后将描述保存在本地，关联到 `SegmentID`。此时不选路、不建立数据连接，也不导入原生资源。首次传输选中后端后才使用这些描述准备设备访问，见[远端内存段的按需导入](UB详细设计.md#远端内存段的按需导入)。
+
+| TE 选路所需的信息 | `RegisterMemory` 取得的本地信息 | `OpenSegment` 取得的远端信息 |
+| --- | --- | --- |
+| 地址与边界 | 本地登记的基址、长度、地址域和对端访问模式 | 对端发布地址、授权范围、读写权限和有效期 |
+| 介质与位置 | 主机内存的 NUMA 选路提示，或设备内存所属设备 | 提供方发布的相同位置属性，按远端节点的拓扑解释 |
+| 后端能力 | 各个 `Transport` 对该内存的准备状态及限制 | 提供方对该范围可用的 `Transport`、访问限制及后端导出的访问凭据 |
+| 有效性 | 登记实例与代次 | 提供方实例、段描述版本与成员登记代次 |
+
+远端描述由 TE 持有。宿主交付业务地址和长度，后端私有凭据、连接和设备句柄无需交给应用。
+
+**提交阶段才选择路径并按需建链。** `TransferSync` 和 `TransferAsync` 用 `source` 和 `length` 判断[本地缓冲的可用路径](#发起方缓冲的登记要求)，按段句柄和目标位置找到目标描述。TE 匹配两端能力，按[选路与调度](TransferExecutor详细设计.md#选路与调度)选择首个可执行的后端。只有选中的路径可以触发建链。后端复用有效连接，首次使用或连接失效时才建立连接。
 
 ### 4.6 组件接口设计
 
@@ -618,17 +592,20 @@ public:
 
 ### 5.1 调用接口
 
-| 使用者 | TE 入口 | 使用约束 |
+| 使用者与频率 | TransferEngine 入口与输入 | 结果与并发约束 |
 | --- | --- | --- |
-| 本地资源持有者 | `RegisterMemory`、`UnregisterMemory`、`RegisterStorage`、`UnregisterStorage` | 使用原批次或原存储实例的等价描述。调用方在注销成功前保活原资源 |
-| 访问方 | `OpenSegment`、`CloseSegment` | 复用已打开的本地句柄，显式调用次数须配对 |
-| 提供方 | `ExportSegmentDesc` | 由宿主沿已授权通道交付完整快照。见[交付示例](ControlPlane详细设计.md#51-调用接口) |
-| 执行器 | `ResolveMemory` | 只在 TE 内部调用。后端使用 [`GetRequest`](Transport详细设计.md#资源描述位置和有效期) 读取对应项 |
+| 内存持有者，初始化或扩容时 | `RegisterMemory(desc, mode)` 或 `RegisterMemory(ranges, mode)` | 返回整批登记状态。整批成功后才可发布，不能按 KV 逐项重复登记 |
+| 内存持有者，撤销原批次时 | `UnregisterMemory(desc)` 或 `UnregisterMemory(ranges)` | 返回撤销状态。注销未完成时保留原内存 |
+| 存储持有者，按实例登记与注销 | `RegisterStorage(desc, mode)`、`UnregisterStorage(desc)` | 返回实例操作状态。使用同一实例的等价描述，注销不回收业务分配 |
+| 访问方，显式打开或关闭时 | `OpenSegment(peer, out)`、`CloseSegment(segment)` | 成功打开取得本地 `SegmentID`。重复打开须配对关闭，失败的关闭不消费引用 |
+| 提供方，授权查询时 | `ExportSegmentDesc(out)` | TE 调用段管理模块的只读方法，成功后由宿主交付完整编码，见[交付示例](ControlPlane详细设计.md#51-调用接口) |
+
+`SegmentManager::ResolveMemory(request, source, target, refresh)` 只供执行器在内存请求解析时调用。输出与查新条件见[组件接口设计](#46-组件接口设计)。后端通过 [`GetRequest`](Transport详细设计.md#资源描述位置和有效期) 读取已解析结果。
 
 <details>
 <summary>登记已有地址并同步读取一次 · C++</summary>
 
-调用方已经打开源段并核对授权，`dst` 指向尚未登记的可写内存。示例复用[批量传输](详细设计.md#批量传输)中的 `ReadIntoBuffer`。频繁传输时，登记和注销可以移到循环之外。
+调用方已经打开源段并核对授权，`dst` 指向尚未登记的可写内存。示例复用[批量提交与等待示例](详细设计.md#批量提交与等待示例)中的 `ReadIntoBuffer`。频繁传输时，登记和注销可以移到循环之外。
 
 ```cpp
 /// @param[in] te Ready local engine.
@@ -735,20 +712,22 @@ Status StartWrite(TransferEngine &te, void *src, SegmentID segment,
 
 ### 8.1 单元测试（UT）
 
-| 建议文件 | 输入与触发 | 覆盖点与断言 |
-| --- | --- | --- |
-| `tests/ut/transfer_engine/segment_range_test.cpp` | 零长度、整数边界、相邻块、包含冲突、空隙和登记占位 | 范围判定所有分支。合法相邻允许登记，跨块拒绝，准备中禁止按普通 DDR 使用 |
-| `tests/ut/transfer_engine/segment_reference_test.cpp` | 重复打开、忙时关闭、关闭后重开、不同实例复用数值地址 | 核对每次打开、关闭的引用变化及不同实例句柄隔离。最后关闭成功后旧 ID 永久无效 |
-| `tests/ut/transfer_engine/segment_refresh_test.cpp` | 刷新中再次未命中、请求先后超时、替换快照后迟到响应 | 覆盖所有合并、补查和拒绝分支，不重置单项时限 |
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
+
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `segment_range_test.cpp` | 范围与占位 | 零长度、整数边界、相邻块、包含冲突、空隙和登记占位 | 范围判定所有分支。合法相邻允许登记，跨块拒绝，准备中禁止按普通 DDR 使用 | 登记区间的相交与边界分类 |
+| `segment_reference_test.cpp` | 句柄引用 | 重复打开、忙时关闭、关闭后重开、不同实例复用数值地址 | 核对每次打开、关闭的引用变化及不同实例句柄隔离。最后关闭成功后旧 ID 永久无效 | 首次打开、复用、忙时关闭及最后关闭 |
+| `segment_refresh_test.cpp` | 合并查新 | 刷新中再次未命中、请求先后超时、替换快照后迟到响应 | 覆盖所有合并、补查和拒绝分支，不重置单项时限 | 同轮、补查、超时与失效分支 |
 
 ### 8.2 集成与系统测试（IT / ST）
 
-| 测试 | 用例与目标 | 操作或故障注入 | 断言 |
-| --- | --- | --- | --- |
-| IT1 | UC1，目标 1 | 在同一批第 4 块注入原生登记失败，另有一批已成功 | 新批不发布，旧批仍可用，无法确认清理时保留原池 |
-| IT2 | UC2，目标 1、3 | 同段多个登记，分别访问内存和模拟存储 | 各受限范围只允许获准方向，打开时不建数据连接 |
-| IT3 | UC3，目标 5 | 提供方重建，保持相同控制地址及数据地址 | 沿用原句柄，更新实例与授权，不沿用旧凭据 |
-| IT4 | UC4，目标 5 | 保留一项在途访问，同步触发最后关闭或注销 | 两者均可返回忙。前者保留打开状态，后者拒绝新访问 |
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 1 | 同一进程先后登记两批大块 | 在第二批第 4 块注入原生登记失败 | 新批不发布，旧批可用，无法确认清理时保留原池 |
+| IT2 | UC2，目标 1、3 | 打开包含多个登记的段，分别访问内存和模拟存储 | 先读再写，交换允许的方向 | 各受限范围只允许获准方向，打开时不建数据连接 |
+| IT3 | UC3，目标 5 | 提供方增加大块，访问方继续使用已打开段 | 并发未命中后重建提供方，保留相同控制地址及数据地址 | 同轮查询合并，沿用原句柄、更新实例与授权，不沿用旧凭据 |
+| IT4 | UC4，目标 1、5 | 访问方持有段引用，提供方保留原登记 | 有一项在途时分别触发最后关闭和注销 | 两者均可返回忙。前者保留打开状态，后者拒绝新访问 |
 
 #### 段访问与授权测试
 
@@ -764,3 +743,69 @@ Status StartWrite(TransferEngine &te, void *src, SegmentID segment,
 ### 8.3 性能与恢复验证
 
 固定总容量、对象大小和并发度，分别测单块连续命中、多块随机命中和新增大块后的并发未命中。对比现有 Worker 的吞吐和端到端平均、P99、P99.99、PMax 时延，结合 6.2 的事件计数定位额外开销。恢复测试要求旧快照、注册、在途访问引用按代次释放。设备排空与原生注册次数以实机为准。
+
+## 附录 A 存储登记与访问示例
+
+### 段与文件成员
+
+#### 登记、打开与对象分配
+
+以 SDK 写入 Worker 管理的 SSD 为例。Worker 通过 `StorageAllocator::Create(type, capacity, extraArgs, out)` 创建分配器，具体实现解析 JSON 配置。初始化完成后，`storage.Describe()` 直接返回 `StorageDesc`。TE 持有该描述的不可变副本，自行维护登记代次和后端能力。
+
+| 时机 | 提供方 Worker | 访问方 SDK |
+| --- | --- | --- |
+| 资源登记 | 导出[存储实例描述](../allocator/StorageAllocator详细设计.md#创建实例与登记)，调用 `workerTe.RegisterStorage(desc)`。需要代写时由 Worker 准备并登记中转区 | 通过 `sdkTe.RegisterMemory` 登记发送缓冲 |
+| `OpenSegment` | 核验访问方身份与整段授权，交付包含各登记有效权限的快照 | 取得 `workerSeg`，将获准的存储描述和权限缓存在该段内。无需重复登记 Worker 的存储 |
+| `Create` | 在已开放的可写范围内选择位置并保留原分配。返回预留标识和有效区间 | 从响应取得 `Location` 和获准范围。新文件位于已开放的目录内时沿用原句柄，区间不改变读写权限 |
+| `TransferSync / TransferAsync` | 保持原分配有效。代写时 Worker 提供已登记的中转槽，Worker TE 执行存储 I/O | SDK 在有效预留内提交请求。SDK TE 根据 `workerSeg`、`location` 和本地内存范围选路，逐项报告结果 |
+| `Publish` 或放弃 | 按预留标识核对版本、授权和完成情况，确认旧写入停止后发布或回收 | 仅在完整写入后申请发布。结果未知时保留并核对同一次预留 |
+
+提供方只导出 `StorageDesc` 中获准共享的信息，并补充本机的候选后端及访问限制。`OpenSegment` 校验提供方实例、登记代次和授权，缓存下列元数据。涉及可达性的描述是候选能力，最终可执行性由实际执行节点核验。
+
+| 范围 | 打开段时交换 | 每次分配或首次访问时补充 |
+| --- | --- | --- |
+| 存储实例 | 供 TE 核验的实例身份和内部编号、各条目原编号、类型、可访问范围、权限、登记代次及候选后端 | 具体位置和有效长度。预留标识由 DataSystem 管理 |
+| 本地文件 | 获准的根目录标识、命名规则、同机访问条件、文件 I/O 限制及中转能力 | 目录内的 `fileId` 和授权区间。选定路径后核验并打开或复用本进程句柄 |
+| NVMe | 子系统 NQN、NSID、稳定身份、逻辑块大小、授权窗口及获准访问的路径 | 按本次偏移和长度校验对齐。选中后连接或复用控制器，复核设备身份和几何参数 |
+| 内存 | [内存登记描述](#登记和注销已有内存)中的地址、介质、拓扑、读写权限和候选能力 | 本次对象或中转槽的地址和长度 |
+
+打开段不扫描目录，不为每个候选后端开文件、连接设备或预留对象空间。新建文件或新分配的区间落在已开放范围内时可复用段句柄。新增存储实例或权限变化按[段引用的关闭与刷新](#段引用的关闭与刷新)处理。
+
+**登记。** 同一 TE 对同一实例重复登记等价描述且权限模式相同时，结果幂等。描述为空、范围或模式无效、同一实例的描述或模式冲突时返回 `K_INVALID`，已有登记保持不变。登记失败回滚新增状态。
+
+**注销。** 调用 `UnregisterStorage(desc)` 时可传登记时的描述、它的副本，或同一实例再次调用 `Describe()` 得到的等价描述。TE 按描述中封装的实例身份和登记内容匹配，忽略 C++ 对象地址。分配或归还单个区间不改变实例描述。未登记或描述不匹配时返回 `K_INVALID`，已有登记保持不变。匹配后 TE 停止接收该实例的新访问并撤销发布。若仍有访问在途，返回 `K_NOT_READY`，宿主保持资源有效并在排空后用同一描述重试。注销成功只解除本机 TE 的登记，原分配仍由宿主管理。
+
+**访问本实例的 SSD。** 对应[分配器协作示例](概要设计.md#与内存和-ssd-分配器协作)，A 将已登记的内存 `src` 中的 64 MiB 写入自己管理的存储。`location` 指向第二块盘上的文件，分配起点为文件内 12 MiB。访问本实例使用 `LOCAL_SEGMENT`。
+
+```cpp
+Request req{Request::OpCode::WRITE, src, LOCAL_SEGMENT, 12 * 1024 * 1024, 64 * 1024 * 1024};
+req.location = location;
+auto result = te.TransferSync({req});
+```
+
+#### 实例登记与成员复用
+
+`StorageDesc` 描述分配器已经管理的范围。`FileDesc` 是执行方 TE 提供给后端的具体文件或块设备描述。以下示例在同一个执行 TE、相同登记代次和兼容权限下比较复用范围。
+
+| 存储实例 | 业务交付的位置 | 执行方 TE 解析的成员 |
+| --- | --- | --- |
+| S1 管理两块盘，尚未分配文件 | 无 | 已有一份 `StorageDesc`，此时无需构造 `FileDesc` |
+| S1 管理的两个目录下各有一个 `bucket_42.data` | A、B 在第一块盘的文件中，C 在第二块盘的文件中 | 三笔 `Allocation` 对应两个 `Location`。A 和 B 共用同一文件的 `FileDesc`，C 使用另一份描述 |
+| S2 管理两个 NVMe 命名空间 | D、E 位于第一个窗口的不同偏移，F 位于第二个窗口 | D、E 可共用一个 `BLOCK_DEVICE` 成员，F 使用另一个成员。通过不同路径访问同一命名空间时，后端分别管理连接和队列 |
+
+发现文件缺失或成员映射冲突时，TE 停止使用受影响的记录，其他有效成员和根目录登记可继续使用。即便实例只对应一个成员，`FileDesc` 中的段句柄、登记代次和可访问性仍由执行方 TE 确定。不同进程各自维护本机描述。执行端的 Transport 自行决定原生句柄的复用与释放。保留 `FileDesc` 时，底层文件可以处于关闭状态。参见[后端资源描述](Transport详细设计.md#资源描述位置和有效期)。
+
+#### 从 Request 到文件或块命令
+
+1. **确定资源。** 先读取 `location.locId` 最高 4 位的格式版本，未知版本直接拒绝。按[对应版本的布局](../allocator/StorageAllocator详细设计.md#分配结果与存储成员)校验保留位并解析实例编号和条目编号，再在 `request.targetId` 指向的段中查找匹配的描述。目录条目要求 `member` 为 `Location::File` 且 `fileId` 非零，命名空间条目要求 `member` 为 `std::monostate`。核对提供方、实例代次、受管目录与文件编号或命名空间身份，并按段内已确认的权限校验方向。缺少匹配项时拒绝访问，禁止改查其他段或本机同名文件。
+2. **确定范围。** `request.targetOffset` 从文件或整个命名空间起点计算。先验证 `request.targetOffset >= file.baseOffset`，再计算 `delta = request.targetOffset - file.baseOffset`。要求 `length > 0`、`delta <= file.capacity`、`length <= file.capacity - delta`，同时检查绝对位置计算溢出和本次授权范围。TE 无需知道原始分配的起点。
+3. **筛选后端。** 依据登记和执行位置解析 `FileDesc`，根据 `source` 和长度找到 `BufferDesc`。TE 用 `Query` 只读检查方向、内存类型、设备可达性、实际偏移、长度和对齐。登记阶段只能确定候选能力。需要补充静态属性时在 `Query` 外准备本地信息，不逐个连接候选后端。
+4. **准备并提交。** TE 准备或复用本地登记，为选中的实例按需建批。`Submit` 快速返回逐项受理结果。后端取得所需文件句柄、命名空间或队列并异步执行。TE 通过 `GetTransferStatus` 确认访问结束和数据可见。详见[位置换算](Transport详细设计.md#位置换算)。
+
+**文件。** 本地盘登记覆盖一组由 `StorageAllocator` 独占管理的缓存目录。例如，`locId` 指向实例 S1 的第二个目录，`fileId` 为 42。TE 在这个目录内按登记的命名规则解析到 `bucket_42.data`。同机直写时由 SDK 端映射到获准访问的目录，代写时由 Worker 端在本机解析。两者都只打开已有文件，检查受管目录边界、成员映射、登记代次与访问权限。目标缺失时返回 `K_NOT_FOUND`，不得创建、截断文件或改用其他目录的同名文件。
+
+**文件身份核验。** 目录内的文件编号由分配器生成，删除后不复用。传输契约以[目录独占和编号规则](../allocator/StorageAllocator详细设计.md#分配结果与存储成员)为前提。Transport 可以对实际打开的句柄增加身份核验，发现不匹配时须在读写前拒绝该项。通用接口不保证识别绕过分配器的任意同名替换。并发请求如何共享句柄见[文件与设备句柄的复用](Transport详细设计.md#文件与设备句柄的复用)。
+
+**命名空间。** 一个实例可登记多个命名空间窗口。`locId` 中的 `entryIndex` 选择窗口，`Request.targetOffset` 从整个命名空间的起点计算。块后端根据登记核验命名空间身份和逻辑块大小。NVMe-oF 是访问同一命名空间的一种方式。普通文件的字节偏移不能直接换成磁盘 LBA。
+
+**授权与错误。** 业务层按版本和分配代次固定空间，只向访问方交付获准区间。区间来自提供方 `StorageAllocator` 的有效分配，可由本地应用持有或由对端交付。`Location` 的副本不授予归还权。持有位置本身不能代替执行方的权限检查。直接访问必须受存储本身的访问控制或可信执行环境约束。校验失败按[批次与受理](TransferExecutor详细设计.md#批次与受理)和[错误处理](详细设计.md#错误处理)报告。

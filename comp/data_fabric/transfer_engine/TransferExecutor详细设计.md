@@ -1,16 +1,19 @@
 # TransferExecutor 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | P0 受理与完成，协议联调验证选路和故障隔离 |
 | 前置 | [TransferEngine 总篇](详细设计.md) · [Transport 契约](Transport详细设计.md#51-调用接口) |
 
 ## 1. 需求背景与目标
 
-一批请求可以同时命中 SHM、UB 和 HIXL。后端按设备并行完成，应用却要按输入顺序取得结果，还可能只等待其中一项。`TransferExecutor` 维护一份批次执行状态，让同步、异步、部分受理和安全换路使用同一套结算规则。
+同一批请求可能由 SHM、UB 和 HIXL 分别执行。后端能够合批、分片和乱序完成，应用仍须按原下标等待单项或整批结果。若各协议分别处理选路、取消和超时，调用方难以区分提交拒绝、等待到期和数据访问结束。
 
-| 序号 | 继承的设计目标 | 验收条件 | 阶段 |
+`TransferExecutor` 统一管理请求解析、候选选择、逐项受理与结算。同步入口复用异步提交和等待，后端负责原生投递与完成确认。执行器只在明确满足条件时重选路径，避免重复写入。
+
+| 序号 | 目标 | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
 | 1 | 业务无需选择协议 | 固定顺序选中首个可行后端。拒绝、建链失败及已投递失败分别处理 | P0 |
 | 2 | 多入口共用一次执行 | 同步和异步的同一请求在相同条件下得到一致结果。乱序完成不改变下标 | P0 |
@@ -86,7 +89,22 @@ flowchart LR
 | 立即查看项 1 | 批次已受理 | 取得该项的状态 | `K_PENDING` 时保活缓冲。队列拒绝的项可单独处理 |
 | 等待整批 | 仍持有批次句柄 | 所有项结束后给出汇总 | 不能把单项成功解释为整批成功 |
 
-### 3.2 用例总表
+### 3.2 批量受理、拒绝与首次建链失败
+
+```mermaid
+flowchart LR
+    A["SDK 或独立应用"] -->|提交五项| E["TransferEngine 入口"]
+    E -->|分派整批| X["TransferExecutor"]
+    X -->|按原下标结算| E
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 部分受理 | 一次提交 5 项，某后端收到原下标 0、2、4，只有下标 2 被拒绝 | 调用方获得批次和 5 个原编号，可单独等待下标 4 | 下标 2 因队列满返回 `K_TRY_AGAIN`，不换路、不排队重试 |
+| 首次建链失败 | 已受理项尚未投递，后端确认该次尝试不再访问内存 | 满足[回退条件](#建链失败后的自动回退)时保留原下标和截止点，按原顺序检查下一候选 | 无候选时保留建链错误。写入影响未知时禁止自动重放 |
+| 等待或取消 | 应用仍持有批次和业务缓冲 | 单项可先于整批完成，取消后通过 `Wait` 确认实际结果 | 等待到期返回 `K_PENDING`，不自动取消，也不允许提前归还缓冲 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
@@ -98,12 +116,15 @@ flowchart LR
 
 ### 4.1 类图
 
+公开成员按 [`transfer_executor.h`](../api/transfer_engine/core/transfer_executor.h) 的声明顺序排列。图中 `+` 表示 `public`。
+
 ```mermaid
 classDiagram
+    direction TB
     class TransferExecutor {
-        +Submit(requests, batchId, requestIds) Status
-        +Advance(batchId, id) void
-        +RequestCancel(batchId, id) Status
+        +Submit(const std::vector~Request~ &requests, BatchID &batchId, std::vector~RequestID~ &requestIds) Status
+        +Advance(const BatchID &batchId, RequestID id) void
+        +RequestCancel(const BatchID &batchId, RequestID id) Status
     }
     TransferEngine *-- TransferExecutor
     TransferExecutor *-- Batch : 推进至收尾
@@ -116,6 +137,13 @@ classDiagram
     TransferExecutor ..> Transport : 按实例分组
     Transport ..> Completion
 ```
+
+[`route.h`](../api/transfer_engine/core/route.h) 的两个自由函数与执行器位于同一模块。两者均不持有后端实例。
+
+| 函数签名 | 调用时机与交付结果 |
+| --- | --- |
+| `std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHost, bool ascendHbm)` | 初始化时按启用集合和场景生成稳定的候选顺序 |
+| `Status SelectRoute(const BatchID &batchId, RequestID id, const std::vector<std::reference_wrapper<Transport>> &ordered, Transport *&out)` | 提交前依次询问候选。成功时借用已选实例，失败时 `out` 为空 |
 
 | 类型 | 创建与回收 | 负责的状态 |
 | --- | --- | --- |
@@ -175,7 +203,7 @@ sequenceDiagram
 | `BatchID` | TE 创建的可复制本地句柄，副本共享查询记录。`Wait(batchId)` 等待全批 | 创建它的 TE 实例。可在同一进程内传给其他模块或线程 |
 | `RequestID` | 强类型的原输入下标，`requestIds[i]` 的值为 i，从 0 开始。配合批次句柄用于单项等待和取消 | 仅在该批次中解释。分组、分片、乱序完成和换路不改变原下标 |
 
-TE 在选路前建立批次执行记录，同步路径使用相同的内部标识。TE 检查句柄是否有效、是否属于当前实例以及请求下标是否越界。不同批次可以有相同的下标，调用方负责将编号与原批次配对。下面展示一次混合提交中的三项逻辑请求。
+TE 在选路前建立批次执行记录，同步路径使用相同的内部标识。TE 检查句柄是否有效、是否属于当前实例以及请求下标是否越界。不同批次可以有相同的下标，调用方负责将编号与原批次配对。以下三项逻辑请求属于同一批次。
 
 ```text
 输入下标 0   已发布 DRAM → HBM 页 0          内存传输
@@ -223,14 +251,7 @@ TE 用 `Request.source`、`targetId`、`targetOffset` 和可选的 `location` �
 
 内存直传时，`TransferExecutor` 将每项完整请求交给一个后端，后端自行决定分片大小、并行度及合批方式。多个请求可合并提交，结果仍按原下标归并。存储路径中，表中的多步表示数据依赖和各执行节点的访问范围。端到端请求由发起方统一结算，节点间传递获准的位置与剩余时长。`BatchID` 仅在本地有效。并行存储子任务的内部调度另行定义，同一对编号不能同时交给多个独立的后端执行。
 
-**远端 SSD 读入本地 HBM 的第一片。** 沿用[概要设计的回读示例](概要设计.md#从远端-ssd-按范围读入-hbm)，B 提交一项 `READ`，按 `Location` 选定文件，从文件内 12 MiB 处读取 64 MiB，对应成员 7 内偏移 8 MiB。A 将这项读取按 1 MiB 分片。若 A 使用中转缓冲起点，B 的目标页从已登记缓冲起点开始，第一片在 A 上的两个操作如下。表中偏移按各自描述起点计算。
-
-| 步骤 | `opcode` | 本地缓冲与偏移 | 目标与偏移 | 依赖 |
-| --- | --- | --- | --- | --- |
-| A 读盘 | `READ` | A 的中转 DRAM，0 | 成员 7，8 MiB | 文件授权和中转槽均有效 |
-| A 向 B 发送 | `WRITE` | 同一个中转槽，0 | B 的 HBM，0 | 读盘已完成，网络可访问该缓冲和目标 |
-
-成员 7 的 `baseOffset` 为 4 MiB。第一片从文件内 12 MiB 处读出。第二片的成员内偏移为 9 MiB，文件内偏移为 13 MiB，HBM 偏移为 1 MiB。是否使用相同中转槽取决于前一次发送是否已停止访问该槽。调用者只看到原来的一个请求。两步各传 1 MiB，第一片只贡献 1 MiB 逻辑进度。
+[按片读入 HBM 的示例](#远端存储读取的分片与偏移)给出了文件绝对偏移、成员内偏移与设备缓冲偏移的换算。
 
 ##### 选路与调度
 
@@ -252,126 +273,7 @@ TE 用 `Request.source`、`targetId`、`targetOffset` 和可选的 `location` �
 
 **优先级归 TE 管理。** `core/route.cpp` 保存固定顺序。未列入顺序的新内存后端在已列出的候选之后按插件名升序尝试。所有候选仍须满足登记、介质和可达性要求。注册顺序、连接是否已建立、排队长度和历史吞吐都不改变顺序。后端自行选择网卡和设备通道。
 
-<details>
-<summary>内存直传的 SelectRoute 实现示例（C++17）</summary>
-
-下例在 `datasystem::v2` 中使用 `Transport`。`MemoryOrder` 在初始化时生成各场景的顺序。请求到达后，TE 按此顺序保留两端匹配且已完成必要登记准备的实例，排除本次尝试已确认不可用的后端。TE 持有实例，`out` 借用所选后端，失败时为空。后端返回 `K_NOT_READY` 时，此处已没有可补充的本地登记信息，继续查询其他候选。若无后端可用，保留就绪错误。
-
-```cpp
-#include <set>
-
-
-/// Build the preference order once per scenario at initialization.
-/// @param[in] enabled Names of successfully started memory transports.
-/// @param[in] sameHost Whether both ends are on the same host.
-/// @param[in] ascendHbm Whether either end uses Ascend HBM.
-/// @return Enabled names in lookup order.
-std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHost, bool ascendHbm)
-{
-    std::vector<std::string> order;
-    auto take = [&](const char *name) {
-        if (enabled.erase(name)) {
-            order.emplace_back(name);
-        }
-    };
-    if (ascendHbm) {
-        take("hixl");
-    }
-    if (sameHost) {
-        take("shm");
-        take("ub");
-        take("rdma");
-    } else {
-        enabled.erase("shm");
-        take("rdma");
-        take("ub");
-    }
-    take("tcp");
-    order.insert(order.end(), enabled.begin(), enabled.end());
-    return order;
-}
-
-/// Select a backend for one validated memory operation.
-/// @param[in] batchId Valid execution batch owned by this engine.
-/// @param[in] id Original request index with validated ranges and permissions.
-/// @param[in] ordered Eligible backends in the fixed order for this scenario.
-/// @param[out] out Borrowed backend on success, nullptr on failure.
-/// @return K_OK on selection, or the reason no backend was selected.
-Status SelectRoute(const BatchID &batchId, RequestID id,
-                   const std::vector<std::reference_wrapper<Transport>> &ordered,
-                   Transport *&out)
-{
-    out = nullptr;
-    Status pending = Status::OK();
-    for (Transport &backend : ordered) {
-        Status status = backend.Query(batchId, id);
-        if (status.IsOk()) {
-            out = &backend;
-            return status;
-        }
-        if (status.GetCode() == K_NOT_READY) {
-            pending = status;
-        } else if (status.GetCode() != K_NOT_SUPPORTED) {
-            return status;
-        }
-    }
-    return pending.IsOk() ? Status(K_NOT_SUPPORTED, "No eligible memory transport") : pending;
-}
-```
-
-</details>
-
-###### 复用已有连接的读取
-
-沿用[UB 接入示例](概要设计.md#ub-接入示例)。A、B 的跨机候选只有 UB 和 TCP。B 再次读取 A 的 64 MiB 数据到已登记的 DDR 缓冲 `ddr1`。UB 仍可执行整项操作，且上次建立的连接与登记仍有效。
-
-```mermaid
-sequenceDiagram
-    participant App as B 端应用
-    participant TE as B 端 TE
-    participant UB as B 端 UB 后端
-    participant Dev as UB 设备
-    App->>TE: TransferSync 提交 READ
-    TE->>TE: 匹配两端描述，校验访问范围
-    TE->>UB: Query(B, 0)
-    UB-->>TE: K_OK，可执行完整的 64 MiB 读取
-    TE->>TE: 选中 UB，跳过 TCP
-    TE->>UB: AllocateBatch(B, 1)
-    UB-->>TE: K_OK
-    TE->>UB: Submit(B, [0], accepted)
-    UB-->>TE: 已受理
-    UB->>UB: 复用有效连接和远端导入句柄
-    UB->>Dev: 投递单边 READ
-    Dev-->>UB: 数据已写入 ddr1
-    TE->>UB: GetTransferStatus(B, 0, out)
-    UB-->>TE: 访问结束，64 MiB 已可见
-    TE->>TE: 记录结果
-    TE->>UB: FreeBatch(B)
-    TE-->>App: 本项成功
-```
-
-**`Submit` 返回受理成功时，设备可能仍在写入。** TE 主动调用 `GetTransferStatus` 取回结果。只有后端确认访问已结束、全部字节已在目标位置可见，TE 才把这项读取标记为成功。
-
-###### SDK 写入 Worker 管理的文件
-
-[同一个 Set 请求](概要设计.md#set-写入-ssd)的 `targetId` 始终指向 Worker，`targetOffset = 12 MiB`。文件窗口从 4 MiB 开始，授权区间从文件内 12 MiB 开始。两条路径的文件操作均使用成员内偏移 8 MiB。
-
-1. **直写。** SDK TE 根据已核验的同机身份、文件系统映射和权限确认 SDK 进程可访问同一文件。以发送区的 `BufferDesc` 和 SDK TE 根据授权位置解析的 `FileDesc` 查询 POSIX 或 io_uring 后端。选中后在 SDK 进程按受控映射打开并复核文件实例，直接以发送缓冲为源执行写入。此路径无 Worker 中转槽。文件权限无法受控、源内存不可直接访问或文件不可见时，排除该路径。
-2. **代写。** 对跨机私有文件，SDK TE 和 Worker TE 分别核对网络与文件步骤。Worker 预留已登记的接收区间，Worker TE 向 SDK TE 返回限于本片的写授权。SDK TE 传输数据并通知就绪。Worker TE 确认本片可见后，用该区间的地址向文件提交 `WRITE`。文件写入结束后 Worker 才能复用该区间。两端通过请求、尝试和分片位置关联通知，重复或迟到通知不得触发重复写入。
-3. **完成。** 直写由 SDK 文件后端报告，代写由 Worker TE 确认文件步骤结果并回传。SDK TE 确认所有片写入、可见且已结束访问，才把原始请求标为 `kCompleted`。网络完成、单片完成及排队成功均不能替代这一确认。结果不明的写入不能切换路径重放。
-
-直写只在存储服务或可信执行环境能够约束写入并确认撤权与排空时启用。Worker 不能只凭 SDK 连接断开或授权到期就复用区间。上层提交、超时和结果检查与[内存请求](#调用状态与单项终态)一致，SDK 无需提供路径参数或中转地址。
-
-##### 有界流水线
-
-跨机私有文件读写时，需要中转的一侧由宿主准备、登记并持有实际缓冲。仅登记内存并不表示允许 TE 将该内存用作中转区。TE 只在宿主为本次传输提供的范围内调度分片，上一阶段写入可见后再提交下一阶段。宿主须确认最后一次相关访问结束才能复用区间，释放整块内存前先解除登记。Transport 只在本步获准的范围内执行读写。
-
-- 单一路径、单个范围可以直接提交。多阶段请求按宿主交付的中转窗口组织各步操作，复用后端向量 I/O 能力。两个相邻步骤共用中转区时，在上一步执行前校验同一块实际缓冲区能被两个后端按相应方向访问。
-- 跨机 SSD 读取使用宿主交付的有限中转窗口。读盘、网络和设备后端分别管理自己的任务容量及设备队列。TE 按步骤依赖和已交付的中转区提交，依据各后端的受理与完成结果推进，不跨后端预留队列槽。
-- 独立项完成并满足终态条件后可以单独报告。宿主保证层组或多页对象完整后再交付。多项合并在同一物理操作内时，取消一项不能提前释放仍被其他项使用的范围。
-- TE 汇总已确认的逻辑字节。多阶段拷贝、对齐扩读和重试的实际字节单独计入路径指标。
-
-以 1 MiB 分片、4 个槽为例，64 MiB 的读取只需在 A 同时保留至多 4 MiB 的读盘中转数据。若 B 也需主机中转，另计至多 4 MiB 接收区。最终 HBM、校验与设备私有内存单独核算。B 的接收槽用尽时，A 暂停新读盘。窗口大小是示例值，实际并发受节点总预算约束。
+[选路示例](#内存选路示例)给出候选遍历逻辑和[连接复用过程](#复用已有连接的读取)。多步操作的执行边界见[文件写入](#sdk-写入-worker-管理的文件)与[有界流水线](#有界流水线)。
 
 #### UC2 至 UC3 的终态处理
 
@@ -429,7 +331,7 @@ sequenceDiagram
 | `TIMEOUT` | 请求的微秒预算已用尽且访问已结束 | 否 |
 | `FAILED` | 执行失败且访问已结束 | 否 |
 
-**整批如何选择结果。** 等待只读取已发布结果。若仍有未终结项，立即查询或有限等待到期返回 `K_PENDING`，已失败项可按编号单独查看。全部终结后，全成功返回 `K_OK`。有失败时按 `FAILED > TIMEOUT > CANCELED > INVALID` 选择最高类别，同级选原输入下标最小的一项，返回它的原始 `Status`。完成顺序和错误码数值不参与排序。同步的 `overall` 采用相同的终态规则。
+**整批结果的汇总规则。** 等待只读取已发布结果。若仍有未终结项，立即查询或有限等待到期返回 `K_PENDING`，已失败项可按编号单独查看。全部终结后，全成功返回 `K_OK`。有失败时按 `FAILED > TIMEOUT > CANCELED > INVALID` 选择最高类别，同级选原输入下标最小的一项，返回它的原始 `Status`。完成顺序和错误码数值不参与排序。同步的 `overall` 采用相同的终态规则。
 
 例如，下标 0、1、2 依次为 `TIMEOUT`、`FAILED / K_IO_ERROR`、`FAILED / K_TRY_AGAIN`。即使第 2 项最先报错，全批也返回第 1 项的 `K_IO_ERROR`。整批错误只代表选中的一项，不能据此重交整批。
 
@@ -538,9 +440,20 @@ flowchart LR
 | `Batch` | 每实例的建批状态、`shared_ptr<void>` 私有槽、调用中计数 | 槽位由 TE 装配时分配，插件通过 `SetBatchData` 保存其具体类型。最后一次调用退出后才清空 |
 | `BatchID::Record` | 所属实例、`vector<TransferTaskStatus>`、未决计数、整批结果与等待条件 | TE 创建查询句柄并向执行端保留可写记录。对外只读，状态与错误同时发布 |
 
+#### 执行记录与查询记录的基数
+
+| 记录 | 关联键及规模 | 写入方与读取条件 |
+| --- | --- | --- |
+| `Batch` 中的请求与期限 | 每个原下标一项，`RequestID` 在同一批次内有效 | 受理前建立。后端通过 `GetRequest` 在受保护的调用期间读取 |
+| `Batch` 中的后端私有数据 | 每个参与后端一槽。同一后端的多次提交共用该槽 | `AllocateBatch` 创建，最后一次后端访问退出后由 `FreeBatch` 释放 |
+| `BatchID::Record` 中的结果 | 每个原下标一个 `TransferTaskStatus`，整批共用一份汇总结果 | 执行器按原下标结算一次。等待单项只观察该项，等待整批须观察全部项 |
+| `BatchID::Record` 中的 `Batch *active` | 一条不拥有执行记录的关联 | 访问执行数据前须先保证其存活。解除关联后只允许查询已发布结果 |
+
+表中列出逻辑关联。容器布局、并发访问和解除关联的具体同步方式须同时满足[线程与并发](#线程与并发)的约束。
+
 #### 通过 BatchID 取得登记和结果
 
-`BatchID` 的公开用法不变。执行器在 TE 内部创建句柄，与 `Transport` 基类各自通过[私有友元声明](详细设计.md#transferengine-公开声明)访问记录。具体后端只调用受保护的访问器。
+`BatchID` 的公开用法不变。执行器在 TE 内部创建句柄，与 `Transport` 基类各自通过[私有友元声明](详细设计.md#完整接口声明)访问记录。具体后端只调用受保护的访问器。
 
 1. `TransferExecutor::Submit` 创建执行记录 `Batch`。它持有可写的 `shared_ptr<BatchID::Record>`。交给应用的 `BatchID::record_` 只读，指向同一记录。整批拒绝时不交付句柄。
 2. `Record` 中的 `Batch *active` 是非拥有指针。执行器先固定 `Batch` 的地址，设置此指针后才向后端发起调用。`GetRequest` 和 `GetDeadline` 经 `active` 按原下标直接索引，`GetBatchData` 再按当前实例 `slot_` 取私有记录。请求路径无需查全局表，也无需反解地址。
@@ -585,7 +498,7 @@ flowchart LR
 
 ### 4.6 组件接口设计
 
-执行器为主库内部实现。以下内部声明位于 `datasystem::v2`。`BatchID` 由 TE 内部的执行器在受理时创建。选择函数的 C++17 定义见[选路与调度](#选路与调度)。
+执行器为主库内部实现。以下内部声明位于 `datasystem::v2`。`BatchID` 由 TE 内部的执行器在受理时创建。选择函数的 C++17 定义见[内存选路示例](#内存选路示例)。
 
 ```cpp
 class TransferExecutor {
@@ -619,6 +532,12 @@ public:
 ## 5. 对外接口
 
 ### 5.1 调用接口
+
+| 调用方与时机 | 接口与输入 | 输出与并发约束 |
+| --- | --- | --- |
+| TE 同步或异步入口，每批一次 | `Submit(requests, batchId, requestIds)` 输入原始请求列表 | 返回受理 `Status`。成功才交付共享句柄与原下标。首次投递在调用线程发起，不等待数据搬运 |
+| 推进线程，按未决项重复调用 | `Advance(batchId, id)` 定位本次执行的原下标 | 返回 `void`，通过结果记录交付进度。并发推进与取消不得重复结算 |
+| TE 收到单项取消请求时 | `RequestCancel(batchId, id)` 指定批次和原下标 | `Status` 仅说明取消请求的处理结果。与完成并发时仍以已发布的单项终态为准 |
 
 执行器只供 TE 内部使用。应用通过 [TransferEngine 公开声明](详细设计.md#transferengine-公开声明) 提交、等待和取消。下例中 `requests` 至少包含一项，调用方跨函数持有缓冲、批次及编号。
 
@@ -672,28 +591,169 @@ if (status.IsOk()) {
 
 ## 7. 落地步骤
 
-| 阶段 | 实现 | 依赖 | 完成判据 |
-| --- | --- | --- | --- |
-| P0 | 受理、固定顺序、逐项进度和等待 | 模拟 Transport、段表 | IT1 和 IT2 覆盖拒绝与乱序 |
-| 后端联调 | 跨实例回退、收尾与诊断 | 原生后端 | IT3 及资源泄漏检查通过 |
+| 阶段 | 端或组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| P0 | TE 提交入口与执行器 | 受理、稳定选路与按后端分组 | 模拟 Transport、已解析登记及可控队列 | IT1 的稀疏下标和部分拒绝符合预期，拒绝项无补交 |
+| P0 | 执行器与等待方 | 逐项推进、等待、取消和整批结算 | 可控时钟、可重复查询的完成记录 | IT2 乱序结算与句柄释放无泄漏，等待到期不取消传输 |
+| 后端联调 | 执行器和设备插件 | 安全回退与排空诊断 | 原生完成状态与故障注入环境 | IT3 验证回退前提，未决访问受保护，排空后私有槽释放 |
 
 ## 8. 测试方案
 
 ### 8.1 单元测试（UT）
 
-- 让段查新与取消、到期、停机各自竞争。尚未交接的项不调用后端查询，无迟到提交。验证先提交成功的分支仍等待真实的访问结束。
-- 令两个后端同时借用批次，以稀疏下标取请求。最后一次 `FreeBatch` 返回前访问链接有效，随后执行记录释放。继续按句柄查询，确保结果可读、设备资源和描述引用均已释放。
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
 
-在 `tests/ut/transfer_engine/transfer_executor_test.cpp` 覆盖全部受理、部分拒绝、全拒绝、同一错误级别按最小下标汇总、截止点溢出、取消抢占与重复查询。`tests/ut/transfer_engine/route_test.cpp` 交换插件发现顺序，断言首选保持不变。
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `transfer_executor_test.cpp` | 受理与结算 | 整批拒绝、全部受理、部分拒绝、所有项均因队列满被拒与同级错误乱序完成 | 整批拒绝或全部因队列满而未受理时，输出无效批次和空编号列表。部分受理保留全部编号，同级错误按最小原下标汇总，重复查询不改变结果 | 覆盖调用与单项两层返回及汇总顺序 |
+| `transfer_executor_test.cpp` | 查新与取消竞争 | 截止点计算溢出，查新分别与取消、到期和停机交错 | 无迟到提交，未投递项不查询后端结果。已接管项仍等待真实访问结束 | 覆盖投递前后两种竞争结果 |
+| `transfer_executor_test.cpp` | 批次回收 | 两个后端同时借用批次，以稀疏下标取请求，延迟最后一次 `FreeBatch` | 交接完成前访问有效，回收后仍能查询结果，设备资源与登记引用已释放 | 不同后端的两种退出顺序与句柄先后释放 |
+| `route_test.cpp` | 候选与回退 | 交换插件发现顺序，模拟末片不支持、队列满、建链失败 | 固定优先级不变，不完整路径不入选。队列满不换路，只有符合回退条件的建链失败可再选路 | 首选、跳过、终止、耗尽及合规回退分支 |
 
 ### 8.2 集成与系统测试（IT / ST）
 
-| 测试 | 用例 | 故障与操作 | 断言 |
-| --- | --- | --- | --- |
-| IT1 | UC1 | 输入下标 0、2、4 投给同一个后端，拒绝中间一项 | 2 立即可查到 `K_TRY_AGAIN`，0、4 可乱序完成，不换路重试 2 |
-| IT2 | UC2 | 模拟等待到期后完成，同时复制并销毁部分句柄 | 等待不取消。最后一个查询句柄释放后，后台仍交接结果并回收批次 |
-| IT3 | UC3 | 注入建链失败，原设备分别报告未投递和影响未知 | 只有前者满足全部条件时才换路，接收端只出现一次写入 |
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 1、2 | 将下标 0、2、4 交给同一后端，其余项由另一个后端处理 | 拒绝中间一项，让 4 先于 0 完成 | 下标 2 可查到 `K_TRY_AGAIN` 且不换路，0、4 可独立完成 |
+| IT2 | UC2，目标 2 | 复制批次句柄，分别等待单项和整批 | 令等待先到期，交错取消、真实完成与句柄销毁 | 等待不触发取消，取消受理不能代替终态。最后一个查询句柄释放后仍完成后台交接和回收 |
+| IT3 | UC3，目标 1、4 | 模拟两个候选后端，注入首次建链失败 | 首选后端分别报告未投递和影响未知 | 只有前者满足全部条件时才换路，接收端不重复写入 |
 
 ### 8.3 性能与恢复验证
 
 同一设备、拓扑和请求分布下，对照单项、同后端批次和混合批次。区分首笔与稳态，按[端到端时延口径](详细设计.md#83-性能与恢复验证)记录均值、P99、P99.99、PMax。停用慢后端后检查其他实例继续结算，恢复后没有迟到结果覆盖、重复上报或未释放的私有槽。
+
+## 附录 A 选路与路径示例
+
+### 内存选路示例
+
+<details>
+<summary>内存直传的 SelectRoute 实现示例（C++17）</summary>
+
+下例在 `datasystem::v2` 中使用 `Transport`。`MemoryOrder` 在初始化时生成各场景的顺序。请求到达后，TE 按此顺序保留两端匹配且已完成必要登记准备的实例，排除本次尝试已确认不可用的后端。TE 持有实例，`out` 借用所选后端，失败时为空。后端返回 `K_NOT_READY` 时，此处已没有可补充的本地登记信息，继续查询其他候选。若无后端可用，保留就绪错误。
+
+```cpp
+#include <set>
+
+
+/// Build the preference order once per scenario at initialization.
+/// @param[in] enabled Names of successfully started memory transports.
+/// @param[in] sameHost Whether both ends are on the same host.
+/// @param[in] ascendHbm Whether either end uses Ascend HBM.
+/// @return Enabled names in lookup order.
+std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHost, bool ascendHbm)
+{
+    std::vector<std::string> order;
+    auto take = [&](const char *name) {
+        if (enabled.erase(name)) {
+            order.emplace_back(name);
+        }
+    };
+    if (ascendHbm) {
+        take("hixl");
+    }
+    if (sameHost) {
+        take("shm");
+        take("ub");
+        take("rdma");
+    } else {
+        enabled.erase("shm");
+        take("rdma");
+        take("ub");
+    }
+    take("tcp");
+    order.insert(order.end(), enabled.begin(), enabled.end());
+    return order;
+}
+
+/// Select a backend for one validated memory operation.
+/// @param[in] batchId Valid execution batch owned by this engine.
+/// @param[in] id Original request index with validated ranges and permissions.
+/// @param[in] ordered Eligible backends in the fixed order for this scenario.
+/// @param[out] out Borrowed backend on success, nullptr on failure.
+/// @return K_OK on selection, or the reason no backend was selected.
+Status SelectRoute(const BatchID &batchId, RequestID id,
+                   const std::vector<std::reference_wrapper<Transport>> &ordered,
+                   Transport *&out)
+{
+    out = nullptr;
+    Status pending = Status::OK();
+    for (Transport &backend : ordered) {
+        Status status = backend.Query(batchId, id);
+        if (status.IsOk()) {
+            out = &backend;
+            return status;
+        }
+        if (status.GetCode() == K_NOT_READY) {
+            pending = status;
+        } else if (status.GetCode() != K_NOT_SUPPORTED) {
+            return status;
+        }
+    }
+    return pending.IsOk() ? Status(K_NOT_SUPPORTED, "No eligible memory transport") : pending;
+}
+```
+
+</details>
+
+### 复用已有连接的读取
+
+沿用[UB 接入示例](概要设计.md#ub-接入示例)。A、B 的跨机候选只有 UB 和 TCP。B 再次读取 A 的 64 MiB 数据到已登记的 DDR 缓冲 `ddr1`。UB 仍可执行整项操作，且上次建立的连接与登记仍有效。
+
+```mermaid
+sequenceDiagram
+    participant App as B 端应用
+    participant TE as B 端 TE
+    participant UB as B 端 UB 后端
+    participant Dev as UB 设备
+    App->>TE: TransferSync 提交 READ
+    TE->>TE: 匹配两端描述，校验访问范围
+    TE->>UB: Query(B, 0)
+    UB-->>TE: K_OK，可执行完整的 64 MiB 读取
+    TE->>TE: 选中 UB，跳过 TCP
+    TE->>UB: AllocateBatch(B, 1)
+    UB-->>TE: K_OK
+    TE->>UB: Submit(B, [0], accepted)
+    UB-->>TE: 已受理
+    UB->>UB: 复用有效连接和远端导入句柄
+    UB->>Dev: 投递单边 READ
+    Dev-->>UB: 数据已写入 ddr1
+    TE->>UB: GetTransferStatus(B, 0, out)
+    UB-->>TE: 访问结束，64 MiB 已可见
+    TE->>TE: 记录结果
+    TE->>UB: FreeBatch(B)
+    TE-->>App: 本项成功
+```
+
+**`Submit` 返回受理成功时，设备可能仍在写入。** TE 主动调用 `GetTransferStatus` 取回结果。只有后端确认访问已结束、全部字节已在目标位置可见，TE 才把这项读取标记为成功。
+
+### 远端存储读取的分片与偏移
+
+**远端 SSD 读入本地 HBM 的第一片。** 沿用[概要设计的回读示例](概要设计.md#从远端-ssd-按范围读入-hbm)，B 提交一项 `READ`，按 `Location` 选定文件，从文件内 12 MiB 处读取 64 MiB，对应成员 7 内偏移 8 MiB。A 将这项读取按 1 MiB 分片。若 A 使用中转缓冲起点，B 的目标页从已登记缓冲起点开始，第一片在 A 上的两个操作如下。表中偏移按各自描述起点计算。
+
+| 步骤 | `opcode` | 本地缓冲与偏移 | 目标与偏移 | 依赖 |
+| --- | --- | --- | --- | --- |
+| A 读盘 | `READ` | A 的中转 DRAM，0 | 成员 7，8 MiB | 文件授权和中转槽均有效 |
+| A 向 B 发送 | `WRITE` | 同一个中转槽，0 | B 的 HBM，0 | 读盘已完成，网络可访问该缓冲和目标 |
+
+成员 7 的 `baseOffset` 为 4 MiB。第一片从文件内 12 MiB 处读出。第二片的成员内偏移为 9 MiB，文件内偏移为 13 MiB，HBM 偏移为 1 MiB。是否使用相同中转槽取决于前一次发送是否已停止访问该槽。调用者只看到原来的一个请求。两步各传 1 MiB，第一片只贡献 1 MiB 逻辑进度。
+
+### SDK 写入 Worker 管理的文件
+
+[同一个 Set 请求](概要设计.md#set-写入-ssd)的 `targetId` 始终指向 Worker，`targetOffset = 12 MiB`。文件窗口从 4 MiB 开始，授权区间从文件内 12 MiB 开始。两条路径的文件操作均使用成员内偏移 8 MiB。
+
+1. **直写。** SDK TE 根据已核验的同机身份、文件系统映射和权限确认 SDK 进程可访问同一文件。以发送区的 `BufferDesc` 和 SDK TE 根据授权位置解析的 `FileDesc` 查询 POSIX 或 io_uring 后端。选中后在 SDK 进程按受控映射打开并复核文件实例，直接以发送缓冲为源执行写入。此路径无 Worker 中转槽。文件权限无法受控、源内存不可直接访问或文件不可见时，排除该路径。
+2. **代写。** 对跨机私有文件，SDK TE 和 Worker TE 分别核对网络与文件步骤。Worker 预留已登记的接收区间，Worker TE 向 SDK TE 返回限于本片的写授权。SDK TE 传输数据并通知就绪。Worker TE 确认本片可见后，用该区间的地址向文件提交 `WRITE`。文件写入结束后 Worker 才能复用该区间。两端通过请求、尝试和分片位置关联通知，重复或迟到通知不得触发重复写入。
+3. **完成。** 直写由 SDK 文件后端报告，代写由 Worker TE 确认文件步骤结果并回传。SDK TE 确认所有片写入、可见且已结束访问，才把原始请求标为 `kCompleted`。网络完成、单片完成及排队成功均不能替代这一确认。结果不明的写入不能切换路径重放。
+
+直写只在存储服务或可信执行环境能够约束写入并确认撤权与排空时启用。Worker 不能只凭 SDK 连接断开或授权到期就复用区间。上层提交、超时和结果检查与[内存请求](#调用状态与单项终态)一致，SDK 无需提供路径参数或中转地址。
+
+### 有界流水线
+
+跨机私有文件读写时，需要中转的一侧由宿主准备、登记并持有实际缓冲。仅登记内存并不表示允许 TE 将该内存用作中转区。TE 只在宿主为本次传输提供的范围内调度分片，上一阶段写入可见后再提交下一阶段。宿主须确认最后一次相关访问结束才能复用区间，释放整块内存前先解除登记。Transport 只在本步获准的范围内执行读写。
+
+- 单一路径、单个范围可以直接提交。多阶段请求按宿主交付的中转窗口组织各步操作，复用后端向量 I/O 能力。两个相邻步骤共用中转区时，在上一步执行前校验同一块实际缓冲区能被两个后端按相应方向访问。
+- 跨机 SSD 读取使用宿主交付的有限中转窗口。读盘、网络和设备后端分别管理自己的任务容量及设备队列。TE 按步骤依赖和已交付的中转区提交，依据各后端的受理与完成结果推进，不跨后端预留队列槽。
+- 独立项完成并满足终态条件后可以单独报告。宿主保证层组或多页对象完整后再交付。多项合并在同一物理操作内时，取消一项不能提前释放仍被其他项使用的范围。
+- TE 汇总已确认的逻辑字节。多阶段拷贝、对齐扩读和重试的实际字节单独计入路径指标。
+
+以 1 MiB 分片、4 个槽为例，64 MiB 的读取只需在 A 同时保留至多 4 MiB 的读盘中转数据。若 B 也需主机中转，另计至多 4 MiB 接收区。最终 HBM、校验与设备私有内存单独核算。B 的接收槽用尽时，A 暂停新读盘。窗口大小是示例值，实际并发受节点总预算约束。

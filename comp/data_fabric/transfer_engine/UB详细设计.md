@@ -1,16 +1,17 @@
 # UB Transport 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | UB 插件开发与设备验证，DataSystem 现网路径在 P0～P2 保持不变 |
 | 前置 | [TransferEngine 详细设计](详细设计.md) · [Transport 接口契约](Transport详细设计.md) · [UB 接入场景](概要设计.md#ub-接入示例) |
 
 ## 1. 需求背景与目标
 
-UB 后端把一项内存读写转换成 URMA 单边工作请求（WR）。一批 KV 可能共用发送通道，一条 WR 也可能覆盖多项小对象写入。后端须保留这些性能优化，并让 TE 仍能按原始下标独立等待每项结果。
+Worker 批量写回 KV 时，多个对象可以共用发送通道，一条 URMA 工作请求（WR）也可能覆盖多个对象。若按对象独立建链和投递，现有合批收益会丢失。若按 WR 直接结算，应用又无法按原下标等待各项结果。`UBTransport` 在实例内复用登记和通道，将原生完成事件归并为逐项终态。
 
-| 序号 | 继承的设计目标 | 本模块的验收条件 | 阶段 |
+| 序号 | 目标 | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
 | 1 | 业务无需选择协议 | 打开段无建链、无导入。首次选中 UB 才导入实际命中的块 | 设备联调 |
 | 2 | 多个入口复用同一实现 | 单项写和 Worker 间批量写复用相同的投递、完成与故障处理 | DataSystem 接入 |
@@ -75,14 +76,29 @@ flowchart LR
     U -->|"受理决定和逐项结果"| E
 ```
 
-[概要设计第 4.5 节](概要设计.md#ub-接入示例)以 B 读取 A 的 DDR 为例。A、B 分别登记源内存和目标内存。A 授权发布，B 的 TE 打开段时一次取得并缓存获准的远端内存描述。B 的 TE 在收到读取请求后，用两个 `BufferDesc` 及各自的偏移表示访问范围。UB 后端接管后建立或复用连接，只为本次命中的远端内存块取得导入句柄，按两端偏移换算设备访问地址。对象 key 和对象元数据由 DataSystem 解析。
+[概要设计中的 UB 接入示例](概要设计.md#ub-接入示例)对应单边读取。批量写回时，Worker 通过 TE 向 SDK 已登记的接收区提交多项 `WRITE`，对象版本、接收位置和业务发布由 DataSystem 管理。
 
 | 操作 | 前提 | 成功结果 | 失败时调用方动作 |
 | --- | --- | --- | --- |
 | 单边读取 | 本地可写且已登记，目标块具有读权限 | 目标字节写入本地缓冲并可见 | 导入失败向上返回原错误，其他有效块可继续使用 |
-| 批量写回 | 宿主已保留源对象和接收区，多个目标范围互不冲突 | 不同下标可乱序结束，结果按输入顺序交付 | 只重交确认未接管的请求。已投递且影响未知的写不能重放 |
+| 批量写回 | 宿主已保留源对象和接收区，多个目标范围互不冲突 | 不同下标可乱序结束，结果按输入顺序交付 | 队列满直接报告，已投递且影响未知的写不得自动重放 |
 
-### 3.2 用例总表
+### 3.2 两端启动、按块复用与退出
+
+```mermaid
+flowchart LR
+    A["进程 A 的 TE"] -->|登记源块| U["A 侧 UBTransport"]
+    B["进程 B 的 TE"] -->|登记接收区| V["B 侧 UBTransport"]
+    V -->|单边读取| U
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 启用与登记 | 两端 TE 各自启用 UB 并登记 DDR，A 授予读权限 | B 打开 A 的段后具备授权描述，尚未创建数据连接或导入远端块 | 选中的插件启动失败时所属 TE 初始化失败，其他实例不受影响 |
+| 重复读取 | B 先后读取 A 的同一登记块内两个不同对象 | 首次访问按需建链和导入，条件未变化时后一次读取复用原生记录 | 访问另一块需独立核验。原生登记失效后不得沿用旧句柄 |
+| 部分投递后退出 | 应用停止提交，等待各受理项完成 | 已结束的项可独立交付，排空后释放本实例资源 | 投递状态不明时保持受影响的引用并报告故障，其他实例继续执行 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
@@ -94,9 +110,36 @@ flowchart LR
 
 ### 4.1 类图
 
+公开成员按 [`ub_transport.h`](../api/transfer_engine/transport/ub/ub_transport.h) 的声明顺序排列。图中 `+` 表示 `public`。`UBTransport` 为 `final` 类，构造函数为 `explicit`，析构函数及图中 11 个操作均覆盖 [`Transport`](Transport详细设计.md#41-类图) 的虚函数。`RegisterBuffer` 的 `attrs` 默认值为 `nullptr`。文件接口 `RegisterFile`、`UnregisterFile` 沿用基类默认实现，返回 `K_NOT_SUPPORTED`。
+
+#### 后端公开接口
+
 ```mermaid
 classDiagram
+    direction TB
+    class UBTransport {
+        +UBTransport(const std::string &configJson)
+        +~UBTransport()
+        +Start() Status
+        +RegisterBuffer(const BufferDesc &buffer, Permission mode, Bytes *attrs) Status
+        +UnregisterBuffer(const BufferDesc &buffer) Status
+        +Query(const BatchID &batchId, RequestID id) Status const
+        +AllocateBatch(const BatchID &batchId, size_t requestCount) Status
+        +Submit(const BatchID &batchId, const std::vector~RequestID~ &ids, std::vector~Status~ &accepted) Status
+        +GetTransferStatus(const BatchID &batchId, RequestID id, std::optional~Completion~ &out) Status
+        +Cancel(const BatchID &batchId, RequestID id) Status
+        +FreeBatch(const BatchID &batchId) void noexcept
+        +Drain() Status
+        +Finalize() Status
+    }
     Transport <|-- UBTransport
+```
+
+#### 后端内部协作关系
+
+```mermaid
+classDiagram
+    direction TB
     UBTransport *-- UrmaManager : 每实例一个
     UBTransport ..> UbBatch : 按批次槽访问
     UbBatch *-- UbTask : 按原下标保存
@@ -116,7 +159,7 @@ classDiagram
 
 ```text
 transfer_engine/transport/ub/
-├── ub_transport.h      UBTransport 与私有执行记录
+├── ub_transport.h      UBTransport 接口与私有 State 声明
 └── ub_transport.cpp    插件导出、接管与 URMA 适配
 ```
 
@@ -393,16 +436,25 @@ Status CheckCompletionRecordStatus(urma_cr_t completeRecords[], int count,
 
 #### 接口映射
 
-| 接口 | UB 后端的处理 |
-| --- | --- |
-| `Start`、`Drain`、`Finalize` | 先按实例准备队列和进度线程。排空期间保留完成通道，最后阻塞等待本实例退出 |
-| `AllocateBatch`、`FreeBatch` | 首次使用时以原批大小建立 `UbBatch`，通过 `SetBatchData` 挂到本实例的私有槽。使用 `GetBatchData<UbBatch>` 取得稳定记录。全批交接且并发访问结束后释放 |
-| 本地 `RegisterBuffer` | 在 TE 登记内存时核验范围、设备上下文和 `mode`，复用 `RegisterSegment` 的原生注册逻辑。将句柄、实际注册范围和登记代次关联到稳定的 `BufferDesc`。重复登记或导出同一有效记录时复用注册，按授权范围提供访问凭据 |
-| `Query` | 只读核验登记、授权和范围。按设备上限检查分片能否覆盖整项操作，并按方向核验[原生完成保证](#单边读写的完成与可见性)。无需已有连接或已导入的远端句柄 |
-| `Submit` | 接管前复核本地登记并取得引用，保证注销不能在核验和取引用之间释放句柄。接管后由后端根据实际地址的 NUMA 位置选择芯片，异步建立或复用连接，按命中的 `BufferDesc` 查找或导入远端句柄，复用 `AcquireSendLaneFromConnection` 的通道选择逻辑。原生投递前再次核验权限、登记和剩余时限 |
-| `GetTransferStatus` | 插件在内部批量收割 JFC，按原下标归并工作请求（WR）。接口读取已保存的单项结果。只有全部字节可见且访问结束才能报告成功 |
-| `Cancel` | 未投递项可以取消。已投递且无法单独停止时返回 `K_NOT_SUPPORTED`，继续跟踪原尝试 |
-| `UnregisterBuffer` | 停止该描述的新访问，排空已接管的操作，解除描述与句柄的关联。最后一份引用释放时解除本地原生注册。业务内存由宿主回收 |
+| 调用方与时机 | 接口与参数 | 本后端的处理 |
+| --- | --- | --- |
+| TE 每实例启动一次 | `Start()` | 为本实例的 `UrmaManager` 准备原生资源、队列和进度线程 |
+| 段管理按本地登记范围调用 | `RegisterBuffer(buffer, mode, attrs)` | 在 TE 登记内存时核验范围、设备上下文和 `mode`，复用 `RegisterSegment` 的原生注册逻辑。将句柄、实际注册范围和登记代次关联到稳定的 `BufferDesc`。重复登记或导出同一有效记录时复用注册，按授权范围提供访问凭据 |
+| 执行器按候选、按项查询 | `Query(batchId, id) const` | 只读核验登记、授权和范围。按设备上限检查分片能否覆盖整项操作，并按方向核验[原生完成保证](#单边读写的完成与可见性)。无需已有连接或已导入的远端句柄 |
+| 执行器每批首次选中本实例时一次 | `AllocateBatch(batchId, requestCount)` | 按原批大小建立 `UbBatch`，通过 `SetBatchData` 安装私有记录。建批不预留所有项的投递额度 |
+| 执行器按组选定原下标，可追加 | `Submit(batchId, ids, accepted)` | 接管前复核本地登记并取得引用，保证注销不能在核验和取引用之间释放句柄。接管后由后端根据实际地址的 NUMA 位置选择芯片，异步建立或复用连接，按命中的 `BufferDesc` 查找或导入远端句柄，复用 `AcquireSendLaneFromConnection` 的通道选择逻辑。原生投递前再次核验权限、登记和剩余时限 |
+| 执行器按已受理项并发查询 | `GetTransferStatus(batchId, id, out)` | 插件在内部批量收割 JFC，按原下标归并工作请求（WR）。接口读取已保存的单项结果。只有全部字节可见且访问结束才能报告成功 |
+| 执行器请求取消单项 | `Cancel(batchId, id)` | 未投递项可以取消。已投递且无法单独停止时返回 `K_NOT_SUPPORTED`，继续跟踪原尝试 |
+| TE 退出，停止派发后 | `Drain()` | 停收后继续推进已接管项，保留 JFC 及工作请求关联 |
+| 执行器在该批最后一次后端调用退出后 | `FreeBatch(batchId) noexcept` | 全部结果交接后释放 `UbBatch`。WR 和发送通道按各自的完成条件归还 |
+| 段管理撤销原登记时 | `UnregisterBuffer(buffer)` | 停止该描述的新访问，排空已接管的操作，解除描述与句柄的关联。最后一份引用释放时解除本地原生注册。业务内存由宿主回收 |
+| TE 后台线程完成批次和登记清理后一次 | `Finalize()` | 阻塞等待本实例的线程与回调退出，释放本实例的原生资源，不影响其他 TE |
+
+除 `FreeBatch` 返回 `void` 外，各接口均返回 `Status`。`attrs` 为可选输出，`mode` 为提供方授予对端的访问上限。`requestCount` 是原批大小，`accepted[j]` 对应 `ids[j]`。`Submit` 调用失败时本次未接管任何项且输出为空。调用成功时逐项检查 `accepted`。队列满的项返回 `K_TRY_AGAIN`，不重提、不换路。
+
+每次成功的 `AllocateBatch` 对应一次非阻塞的 `FreeBatch`，即使后续所有项均被拒绝也须配对。建批失败由插件回滚，本次不调用 `Submit` 和 `FreeBatch`。
+
+`GetTransferStatus` 成功且 `out` 为空表示仍在途。查询失败不能据此释放引用。`Drain` 非阻塞地启动排空。正常运行时可独立回收批次或注销登记，无需先退出实例。注销尚未完成时返回 `K_NOT_READY` 并保留登记。并发调用、超时和回收规则见 [Transport 接口契约](Transport详细设计.md#54-transport-接口契约)。
 
 **登记与注销。** 耗时的原生登记在后台推进，未就绪时返回 `K_NOT_READY`，由 TE 按原参数复查。注销仍有访问或结果尚未交接时同样返回 `K_NOT_READY`。两种情况下均不得阻塞公共调用线程等待完成。
 
@@ -466,25 +518,31 @@ SDK 和 Worker 适配层传递现有 UB 配置的有效值。UB Transport 保留
 
 ## 7. 落地步骤
 
-| 阶段 | 组件 | 前置依赖与交付 | 完成判据 |
-| --- | --- | --- | --- |
-| 插件接入 | UBTransport | 共用加载器、传输基类、URMA 独立实例与本地注册 | 两个 TE 互不影响，停机无重复反初始化 |
-| 设备联调 | UrmaManager | 按块导入、共用租约、完成事件和迟到处理 | IT1～IT3 通过，重复访问不增加原生导入 |
-| 业务接入 | SDK 与 Worker | 对照原实现的 Batch Get，现网切换另行安排，按可互访范围整体升级 | 正确性与 KVTest 分别验收，回退前排空新链路 |
+| 阶段 | 端或组件 | 交付内容 | 前置依赖 | 完成判据 |
+| --- | --- | --- | --- | --- |
+| 插件接入 | UBTransport | 每个 TE 配置独立的 UrmaManager 并完成本地注册 | 共用加载器、Transport 基类与 URMA 环境 | 两个 TE 互不影响，停机无重复反初始化 |
+| 设备联调 | UrmaManager | 按块导入、共用租约、完成事件和迟到处理 | 独立管理实例、设备及完成通道 | IT1～IT3 通过，重复访问不增加原生导入 |
+| 业务接入 | SDK 与 Worker | 对照原实现的 Batch Get，现网切换另行安排，按可互访范围整体升级 | 已通过设备联调的双端插件 | 正确性与 `kvtest` 分别验收，回退前排空新链路 |
 
 ## 8. 测试方案
 
 ### 8.1 单元测试（UT）
 
-以下为拟建测试文件，按列出的分支和并发顺序检查覆盖情况。
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
 
-| 目标 | 触发条件 | 断言 |
-| --- | --- | --- |
-| `tests/ut/transfer_engine/ub_transport_test.cpp` | 稀疏下标和多次追加，重复读取终态 | 每个受理下标一个终态，拒绝项无设备访问 |
-| `tests/ut/transfer_engine/urma_send_lane_test.cpp` | 交错 `Seal`、`CompleteWr` 和超时归还 | 覆盖 `NONE`、`RELEASE`、`RETIRE`，同一租约只结算一次 |
-| `tests/ut/transfer_engine/urma_completion_test.cpp` | 聚合链部分成功、错误尾部和生命周期事件 | 只撤销确定未投递部分，原生状态无法确认时引用仍有效 |
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `ub_transport_test.cpp` | 批次受理 | 稀疏下标和多次追加，重复读取终态 | 每个受理下标一个终态，拒绝项无设备访问 | 首次、追加、拒绝和稳定终态 |
+| `urma_send_lane_test.cpp` | 通道租约 | 交错 `Seal`、`CompleteWr` 和超时归还 | 覆盖 `NONE`、`RELEASE`、`RETIRE`，同一租约只结算一次 | 三个归还结果及完成次序 |
+| `urma_completion_test.cpp` | 部分投递 | 聚合链部分成功、错误尾部和生命周期事件 | 只撤销确定未投递部分，原生状态无法确认时引用仍有效 | 未投递、已投递与状态不明 |
 
 ### 8.2 集成与系统测试（IT / ST）
+
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 1 | 双端登记并反复访问同一块内的不同对象 | 切换块及登记代次，注入越界请求 | 首次按块导入，命中不重复导入，非法访问无原生投递 |
+| IT2 | UC2，目标 2 | Worker 对 SDK 批量写回 | 混合稀疏下标与不同分片，打乱完成顺序 | 保留共享投递优化，逐项核对原下标、字节覆盖及可见性 |
+| IT3 | UC3，目标 4 | 双端设备队列与并发 TE | 注入部分投递、超时、迟到事件和退出竞争 | 租约不重复结算，未确认的访问不释放，其他 TE 独立推进 |
 
 #### IT1　UC1 登记、访问和导入
 
@@ -535,6 +593,6 @@ SDK 和 Worker 适配层传递现有 UB 配置的有效值。UB Transport 保留
 
 ### 8.3 性能与恢复验证
 
-在同一设备、拓扑、数据量、并发度及请求分布下对照现有 Worker，沿用 DataSystem KVTest 的采样与验收标准，分别记录冷启动和稳态的平均时延、P99、P99.99、PMax。对端额度、JFC 收割数、首条 WR 投递时延、吞吐及 CPU 用于解释变化。重启对端后复测读取，确认旧连接、旧授权和旧导入均不可复用。设备可见性、迟到完成和性能须在目标硬件验证。
+在同一设备、拓扑、数据量、并发度及请求分布下对照现有 Worker，沿用 DataSystem `kvtest` 的采样与验收标准，分别记录冷启动和稳态的平均时延、P99、P99.99、PMax。对端额度、JFC 收割数、首条 WR 投递时延、吞吐及 CPU 用于解释变化。重启对端后复测读取，确认旧连接、旧授权和旧导入均不可复用。设备可见性、迟到完成和性能须在目标硬件验证。
 
 UB 原生机制可查阅 [openEuler URMA API 指南](https://docs.openeuler.org/zh/docs/24.03_LTS_SP4/unifiedbus/unifiedbus/urma/URMA%20API%20Guide.ch.html)。在目标机上应另行验证方向能力、设备可见性、超时后的排空证据和性能。

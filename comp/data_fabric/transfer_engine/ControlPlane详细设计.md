@@ -1,18 +1,19 @@
 # ControlPlane 详细设计
 
-| 属性 | 内容 |
+| 属性 | 值 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-30 / 2026-12-30 |
+| 创建 | 2026-12-30 |
+| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
 | 阶段 | P0 独立及嵌入部署。P1 与设备后端联调 |
 | 前置 | [TransferEngine 总体详细设计](详细设计.md) · [段的发布与授权](SegmentManager详细设计.md#发布与授权) |
 
 ## 1. 需求背景与目标
 
-两个独立进程用 TE 交换数据时，访问方起初只知道对方在哪。它需要取得对方允许访问的地址范围、权限和各后端的导出属性。DataSystem 的 SDK 和 Worker 已经有认证会话，有时 Worker 需要向没有独立控制端口的 SDK 写回数据。两种部署都需要交换相同的段描述，控制入口却不同。
+独立部署的访问方只持有对端控制地址，必须先取得获准访问的范围、权限和后端属性。嵌入 DataSystem 后，Worker 还需通过已认证会话向未监听控制端口的 SDK 写回数据。若每个数据协议各自处理这两种发现方式，段身份、超时和权限检查将分散在多条路径中。
 
 `ControlPlane` 负责在授权范围内取得完整段描述。独立部署时使用 TE 的点对点控制服务，嵌入时使用宿主回调。一次成功打开后，常规传输直接复用已核验的描述。
 
-| 序号 | 继承的设计目标 | 本模块的验收条件 | 阶段 |
+| 序号 | 目标 | 验收条件 | 阶段 |
 | --- | --- | --- | --- |
 | 1 | 业务无需选择数据协议 | 两种模式使用相同的 `OpenSegment`。交换描述期间数据建链、导入和投递次数均为零 | P0 |
 | 2 | 接入 DataSystem | 复用已有会话，SDK 不为描述交换监听端口。Worker 仍可向 SDK 发起 WRITE | P0 |
@@ -88,7 +89,23 @@ SDK 登记接收内存后，将快照通过认证会话提前交给 Worker。Wor
 | SDK 交付接收位置 | 接收区已登记，当前会话已取得描述 | Worker 可按会话查找该接收区 | 暂停交付新地址，保留尚在使用的旧接收区 |
 | Worker 打开 SDK 的段 | 宿主能核验会话和整段权限 | 取得本 TE 有效的段句柄 | 不发起 WRITE，按原业务请求报告错误 |
 
-### 3.2 用例总表
+### 3.2 独立 P2P 部署与按需刷新
+
+```mermaid
+flowchart LR
+    A["提供方应用"] -->|初始化| P["提供方 ControlPlane"]
+    B["访问方应用"] -->|打开段| C["访问方 ControlPlane"]
+    C -->|描述查询| P
+    P -->|授权快照| C
+```
+
+| 操作 | 前置条件与调用 | 正常结果 | 异常处理 |
+| --- | --- | --- | --- |
+| 首次打开 | 提供方通过 TE 启动控制服务并交付 `GetLocalAddress()` 返回的实际地址，访问方用该地址打开段 | 取得完整授权描述，数据连接数和远端段导入次数不变 | 控制请求或核验失败，调用方不取得新段句柄 |
+| 新增范围 | 提供方新增大块，访问方持有原段引用 | 有效范围直接使用，完全未命中的范围按刷新条件查询新版本 | 访问被拒绝时停止本次尝试，禁止用旧权限重试 |
+| 控制超时或退出 | 一轮描述获取尚未完成 | 有效期内仅交付一次结果 | 停止等待，隔离迟到结果，防止其覆盖新一轮快照 |
+
+### 3.3 用例总表
 
 | 用例 | 使用者 | 场景 | 对应目标 | 设计响应 | 验收 |
 | --- | --- | --- | --- | --- | --- |
@@ -101,29 +118,24 @@ SDK 登记接收内存后，将快照通过认证会话提前交给 Worker。Wor
 
 ### 4.1 类图
 
+公开成员按 [`control_plane.h`](../api/transfer_engine/control_plane/control_plane.h) 的声明顺序排列。图中 `+` 表示 `public`。`SegmentDescProvider` 是 [TE 声明](详细设计.md#transferengine-公开声明)中的回调别名，签名为 `std::function<Status(const std::string &, int64_t, std::string &)>`。
+
 ```mermaid
 classDiagram
-    class TransferEngine {
-        +Initialize() Status
-        +GetLocalAddress() string
-        +ExportSegmentDesc(out) Status
-        +Finalize() void
-    }
-    class SegmentManager {
-        +OpenSegment(peer, out) Status
-        +ExportSegmentDesc(out) Status
-    }
+    direction TB
     class ControlPlane {
         +Start() Status
-        +Fetch(peer, out) Status
+        +Fetch(const std::string &peer, std::string &out) Status
         +Stop() void
     }
     class ControlCall {
-        +string peer
-        +time_point deadline
+        +std::string peer
+        +std::chrono::steady_clock::time_point deadline
         +SegmentDescProvider provider
-        +string payload
+        +std::string payload
         +Status result
+        +std::mutex mutex
+        +std::condition_variable ready
         +CallState state
     }
     class CallState {
@@ -132,16 +144,11 @@ classDiagram
         FINISHED
         ABANDONED
     }
-    class SegmentDescProvider {
-        <<function>>
-        +invoke(peer, timeoutUs, out) Status
-    }
-    TransferEngine *-- ControlPlane : 实例状态持有
-    SegmentManager ..> ControlPlane : 访问方查询
-    ControlPlane ..> SegmentManager : 提供方导出
-    ControlPlane "1" o-- "0..*" ControlCall : 调用期持有
+    TransferEngine *-- ControlPlane : 持有
+    SegmentManager ..> ControlPlane : 查询描述
+    ControlPlane ..> SegmentManager : 导出描述
+    ControlPlane "1" o-- "0..*" ControlCall : 每轮查询
     ControlCall --> CallState
-    ControlCall ..> SegmentDescProvider : 嵌入模式
 ```
 
 图中访问方与提供方各有独立的 `SegmentManager`。同一实例既能向外查询，也能响应本地导出。控制入口通过绑定的导出函数访问本地段管理。对端访问不会递归打开本地段。
@@ -152,7 +159,7 @@ classDiagram
 
 | 位置 | 内容与依赖 |
 | --- | --- |
-| `transfer_engine/control_plane/` | 控制入口、P2P 服务与客户端、宿主回调适配、调用计时与停止。编入 `libtransfer_engine.so` |
+| `transfer_engine/control_plane/control_plane.h`、`control_plane.cpp` | 控制入口、P2P 服务与客户端、宿主回调适配、调用计时与停止。编入 `libtransfer_engine.so` |
 | `transfer_engine/core/` | TE 编排启停。`SegmentManager` 持有授权状态与快照，负责发布和语义校验 |
 | `include/datasystem/` | 复用 TE 公开声明中的 `Config`、`SegmentDescProvider` 和 `Status`。控制调用状态保留在库内 |
 | SDK / Worker 适配代码 | 实现认证会话与 `peer` 的映射。TE 不引入宿主 RPC 类型 |
@@ -378,6 +385,12 @@ public:
 
 ### 5.1 调用接口
 
+| 调用方与时机 | 接口与输入 | 输出与并发约束 |
+| --- | --- | --- |
+| TE 初始化，每实例一次 | `Start()` 使用实例的运行模式与控制配置 | 返回 `Status`。控制入口准备失败须保留原因并回滚，不能发布可用状态 |
+| SegmentManager 打开段或合并查新，每轮一次 | `Fetch(peer, out)` 输入对端控制地址或会话键 | 返回 `Status`。仅成功时交付完整编码。各轮独立持有结果，迟到回调不能覆盖新轮次 |
+| TE 退出或启动回滚 | `Stop()` 停止接受新交换 | 返回 `void`。结束等待并隔离迟到输出，已开始的回调仍须持有有效上下文 |
+
 应用直接使用 [TE 的 C++ 接口](详细设计.md#transferengine-公开声明)。公开的 `SegmentDescProvider` 来自 `datasystem::v2`，输入是未经改写的 `peer` 和剩余微秒数，最后一个参数接收完整编码。
 
 ```cpp
@@ -493,21 +506,25 @@ Status OpenAndRead(TransferEngine &te, const std::string &peer,
 
 ### 8.1 单元测试（UT）
 
-模拟分段到达的长度前缀、连续报文、部分正文、提前关闭、重复键、超限长度及超出浮点精确范围的合法 64 位地址。验证短读写不延长控制预算，截断时不污染下一轮，校验失败不替换原快照。仅启用 SHM 时用 P2P 完成查询，断言没有加载 libzmq。
+测试文件规划在主仓 `tests/ut/transfer_engine/`。按表中列出的分支和状态转换统计覆盖情况。
 
-| 建议文件 | 输入或故障注入 | 覆盖点与断言 |
-| --- | --- | --- |
-| `tests/ut/transfer_engine/control_start_test.cpp` | P2P 配置回调、嵌入缺回调、重复设置回调、绑定失败 | 冲突时报错，合法设置取最后一次。失败无监听泄漏 |
-| `tests/ut/transfer_engine/control_fetch_test.cpp` | 排队消耗全部预算、旧连接失效、明确拒绝、宿主返回错误并填写输出 | 余量不足不进入回调。失效连接最多重试一次，其他失败不重试或交付输出 |
-| `tests/ut/transfer_engine/control_call_test.cpp` | 回调完成和超时、关闭同时发生 | 每轮只有一个终态。等待者退出后回调仍可安全返回，不修改旧调用方内存 |
-| `tests/ut/transfer_engine/segment_codec_test.cpp` | 重复键、未知格式、未知可选字段、整数精度丢失、越界、错误权限、空后端属性 | 必需语义无效时无部分发布。未知可选字段可跳过，空值与缺失分开 |
+| 文件 | 覆盖点 | 输入与触发条件 | 断言 | 覆盖率目标 |
+| --- | --- | --- | --- | --- |
+| `control_start_test.cpp` | 模式与启动 | P2P 配置回调、嵌入缺回调、重复设置回调、绑定失败 | 冲突时报错，合法设置取最后一次。失败无监听泄漏 | 两类模式的配置与回滚分支 |
+| `control_fetch_test.cpp` | 查询预算 | 排队消耗全部预算、旧连接失效、明确拒绝、宿主返回错误并填写输出 | 余量不足不进入回调。失效连接最多重试一次，其他失败不重试或交付输出 | 初次请求、允许重试及禁止重试的路径 |
+| `control_call_test.cpp` | 等待与退出 | 回调完成和超时、关闭同时发生 | 每轮只有一个终态。等待者退出后回调仍可安全返回，不修改旧调用方内存 | 等待态进入两种终态的所有路径 |
+| `segment_codec_test.cpp` | 描述校验 | 重复键、未知格式、未知可选字段、整数精度丢失、越界、错误权限、空后端属性 | 必需语义无效时无部分发布。未知可选字段可跳过，空值与缺失分开 | 必需字段、可选字段与整数边界 |
+| `control_fetch_test.cpp` | 分段收发与截断 | 长度前缀分段到达、连续报文、超限长度、正文截断及提前关闭 | 短读写不延长控制预算，截断不污染下一轮，校验失败不替换快照 | 前缀、正文、整帧及连接关闭分支 |
+| `segment_codec_test.cpp` | 地址精度 | 编码并解码大于浮点精确范围的合法 64 位地址 | 往返地址逐位相同 | 高位地址和整数上界 |
 
 ### 8.2 集成与系统测试（IT / ST）
 
-1. **IT1（UC1）** 同机两个 P2P 实例使用相同本机 IP。核对真实端口不同，各自取得正确快照，首次打开没有数据连接。停止其中一个不影响另一个。
-2. **IT2（UC2）** 两个 SDK 使用相同 IP 和数值地址，Worker 按认证会话分别取得快照并写回。会话撤销后拒绝使用旧结果。验证 SDK 不监听控制端口。
-3. **IT3（UC3）** 同段新增大块时并发查新，验证同轮一次控制调用。提供方同址重启后先拒绝新授权，再允许重新获取。检查旧实例的迟到响应不能覆盖新实例。
-4. **IT4（UC4）** 阻塞回调后触发超时和退出，释放宿主回调，核对无二次通知、越界写入、悬空引用或残留监听。
+| 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
+| --- | --- | --- | --- | --- |
+| IT1 | UC1，目标 1、5 | 同一 IP 上运行两个 P2P 实例，另测仅启用 SHM 的组合 | 并发启动后停止其中一个 | 监听端口不同，首次打开取得正确快照且不建数据连接，存活实例正常。仅 SHM 时不加载 libzmq |
+| IT2 | UC2，目标 2 | 两个 SDK 使用相同 IP 和数值地址，Worker 按认证会话获取描述并写回 | 撤销其中一个会话 | 两者互不混用，旧授权失效，SDK 不监听控制端口 |
+| IT3 | UC3，目标 1、5 | 同一段增加大块后并发查新 | 提供方同址重启，先拒绝新授权，再允许重新获取，最后交付旧响应 | 同轮一次控制调用，旧响应不能覆盖新实例 |
+| IT4 | UC4，目标 1、2 | 阻塞宿主回调 | 触发超时和退出后再释放回调 | 无二次通知、越界写入、悬空引用或残留监听 |
 
 ### 8.3 性能与恢复验证
 
