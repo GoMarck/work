@@ -2,7 +2,7 @@
 
 | 属性 | 内容 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-15 / 2026-12-30 |
+| 创建 / 修改 | 2026-12-15 / 2026-12-31 |
 | 阶段 | 单租户固定容量建池、jemalloc 分配与归还、多设备登记与复用 |
 | 前置 | [Allocator 概要设计](概要设计.md#21-设计目标与问题映射) · [TE 登记与段访问](../transfer_engine/SegmentManager详细设计.md#内存登记与段访问) |
 
@@ -117,6 +117,7 @@ yuanrong-datasystem/
 ├── include/datasystem/       buffer_allocator.h、resource_desc.h
 ├── tests/ut/allocator/       布局、空间复用、失败回滚与登记联调
 └── allocator/
+    ├── factory.h       内部工厂声明及初始化约定
     └── buffer/        工厂入口、参数校验与布局管理
         ├── native/    SHM、FabricMemory 和设备内存的获取与释放
         └── arena/     jemalloc 回调、选块、分配与归还
@@ -125,6 +126,8 @@ yuanrong-datasystem/
 #### 按类型装配内存分配器
 
 `BufferAllocator::Create` 先按 `type` 确定实现，再向[共用加载器](../plugin/详细设计.md#51-调用接口)请求 `BufferAllocatorFactory`。以 SHM 为例，插件在自己的实现文件中导出一次。
+
+[`BufferAllocatorFactory`](../api/allocator/factory.h) 使用 `datasystem.buffer_allocator/1`。`SHM` 映射为 `shm`，`FABRIC_MEMORY` 映射为 `fabric`。`DEVICE` 按所选运行时映射到对应设备内存实现，不能仅凭设备编号推断厂商。工厂调用 `Create(capacity, extraArgs, out)`，内部先无参构造具体类，再调用 `Status Initialize(uint64_t capacity, const std::string &extraArgs)`。初始化失败时析构临时实例并返回原始错误。该方法仅供[工厂适配](../plugin/详细设计.md#工厂签名与创建责任)使用，应用接口保持不变。
 
 ```cpp
 DS_EXPORT_PLUGIN(BufferAllocatorFactory, "shm", ShmAllocator);

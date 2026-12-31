@@ -3,7 +3,7 @@
 | 属性 | 值 |
 | --- | --- |
 | 创建 | 2026-12-30 |
-| 修改 | 2026-12-31，核对公开接口、协作流程与验收条件 |
+| 修改 | 2026-12-31，同步插件工厂与装配约定 |
 | 阶段 | P0 主机内存，P1 Ascend。CUDA 探测随相应构建组提供 |
 | 前置 | [TE 总体设计](详细设计.md) · [段管理](SegmentManager详细设计.md) · [分配器描述](../allocator/BufferAllocator详细设计.md#memorydesc-与大块初始化) |
 
@@ -143,6 +143,8 @@ classDiagram
 
 模块声明见 [`platform.h`](../api/transfer_engine/platform/platform.h)。
 
+[`PlatformFactory`](../api/transfer_engine/platform/platform.h) 继承 `plugin::Factory<Platform>`，接口标识为 `datasystem.platform/1`。TE 按平台实现名选择 `host`、`ascend` 或 `cuda`，调用 `factory.Create(out)` 得到 `std::unique_ptr<Platform>`。实现类无参构造，不持有本次 `ProbeInput`，不要求启动同厂商的 Transport。工厂及实例的共享范围见[创建责任](../plugin/详细设计.md#工厂签名与创建责任)。
+
 | 源码位置 | 交付与依赖 |
 | --- | --- |
 | `transfer_engine/platform/platform.h` | 内部探测契约，避免公开厂商 SDK 类型 |
@@ -226,7 +228,7 @@ flowchart LR
 
 ### 4.5 关键数据结构
 
-**本模块的内部设计包含 8 个核心类型，5 个类、3 个结构体，无新增枚举。** `MemoryDesc::Kind`、`MemoryDesc::SharedMapping`、`BufferDesc` 和框架工厂复用已有定义。以下布局供内部实现评审，不增加应用 API。
+**本模块的内部设计包含 8 个核心类型，5 个类、3 个结构体，无新增枚举（插件工厂另计）。** `MemoryDesc::Kind`、`MemoryDesc::SharedMapping`、`BufferDesc` 和框架工厂复用已有定义。以下布局供内部实现评审，不增加应用 API。
 
 | 类 | 职责和持有期 |
 | --- | --- |

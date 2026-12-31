@@ -2,7 +2,7 @@
 
 | 属性 | 内容 |
 | --- | --- |
-| 创建 / 修改 | 2026-12-15 / 2026-12-28 |
+| 创建 / 修改 | 2026-12-15 / 2026-12-31 |
 | 阶段 | 节点内多盘与命名空间分配、TE 联调、重启恢复 |
 | 前置 | [Allocator 概要设计](概要设计.md#21-设计目标与问题映射) · [TE 存储寻址](../transfer_engine/SegmentManager详细设计.md#段与文件成员) |
 
@@ -118,6 +118,7 @@ yuanrong-datasystem/
 ├── include/datasystem/       storage_allocator.h、resource_desc.h
 ├── tests/ut/allocator/       多盘分配、并发回收、位置编码与重启恢复
 └── allocator/
+    ├── factory.h       内部工厂声明及初始化约定
     └── storage/        工厂、实例编号、条目映射与空间记录
         ├── local/      目录管理、文件编号和文件内区间
         └── nvme/       命名空间身份、受管窗口和块对齐
@@ -126,6 +127,8 @@ yuanrong-datasystem/
 #### 按类型装配存储分配器
 
 `StorageAllocator::Create` 按 `LOCAL_DISK` 或 `NVME` 选择实现，向[共用加载器](../plugin/详细设计.md#51-调用接口)取得 `StorageAllocatorFactory`。本地目录实现可在自己的实现文件中导出。
+
+[`StorageAllocatorFactory`](../api/allocator/factory.h) 使用 `datasystem.storage_allocator/1`。`LOCAL_DISK` 映射为 `local_disk`，`NVME` 映射为 `nvme`。`ALL_CAPACITY` 原样交给存储实现解析。工厂调用 `Create(capacity, extraArgs, out)`，内部先无参构造具体类，再调用 `Status Initialize(uint64_t capacity, const std::string &extraArgs)`。初始化失败时析构临时实例并返回原始错误。该方法仅供[工厂适配](../plugin/详细设计.md#工厂签名与创建责任)使用，应用接口保持不变。
 
 ```cpp
 DS_EXPORT_PLUGIN(StorageAllocatorFactory, "local_disk", LocalDiskAllocator);

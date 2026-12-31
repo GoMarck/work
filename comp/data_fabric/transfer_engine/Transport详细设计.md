@@ -3,7 +3,7 @@
 | 属性 | 值 |
 | --- | --- |
 | 创建 | 2026-12-30 |
-| 修改 | 2026-12-30，补充后端接入流程、接口定义与契约测试 |
+| 修改 | 2026-12-31，同步插件工厂与装配约定 |
 | 阶段 | P0 主机传输与模拟后端，设备后端分项联调，实际存储路径单独验收 |
 | 前置 | [TransferEngine 总体设计](详细设计.md) · [段管理](SegmentManager详细设计.md) · [传输执行](TransferExecutor详细设计.md) · [插件机制](../plugin/详细设计.md) |
 
@@ -384,6 +384,23 @@ private:
     void *Lookup(const BatchID &) const;
 };
 
+// Only TE interprets discovery metadata. An empty payload means explicit selection.
+constexpr plugin::Metadata Auto()
+{
+    return {1, {1}};
+}
+
+template<size_t N>
+constexpr plugin::Metadata AutoIfDevice(const char (&pattern)[N])
+{
+    static_assert(N >= 2 && N <= sizeof(plugin::Metadata::data), "Invalid device pattern length");
+    plugin::Metadata rule{static_cast<unsigned char>(N), {2}};
+    for (size_t i = 0; i + 1 < N; ++i) {
+        rule.data[i + 1] = static_cast<unsigned char>(pattern[i]);
+    }
+    return rule;
+}
+
 struct TransportFactory : plugin::Factory<Transport, const std::string &> {
     static constexpr auto id = "datasystem.transport/1";
 };
@@ -411,6 +428,8 @@ struct TransportFactory : plugin::Factory<Transport, const std::string &> {
     ├── ut/transfer_engine/                基类契约与各后端单元测试
     └── st/transfer_engine/                多实例、跨进程与故障恢复验证
 ```
+
+`Auto` 和 `AutoIfDevice` 是 TE 所属的编译期辅助函数，仅在导出声明中生成[发现信息](../plugin/详细设计.md#构建记录与主库索引)。同一实现的编译规则无需重复声明设备条件。
 
 `TransportFactory` 继承 `plugin::Factory<Transport, const std::string &>`，接口标识为 `datasystem.transport/1`。例如，UB 在实现文件中通过 `DS_EXPORT_PLUGIN(TransportFactory, "ub", UBTransport, AutoIfDevice("/dev/uburma/*"))` 导出工厂。TE 通过同一实现名匹配配置、工厂和已登记属性。设备库由相应插件链接。参见 [UB 开发视图](UB详细设计.md#42-开发视图)、[插件定义与导出](../plugin/详细设计.md#开发者扩展接口)和[依赖与链接边界](详细设计.md#91-基础依赖与链接边界)。
 

@@ -191,6 +191,23 @@ private:
     void *Lookup(const BatchID &) const;
 };
 
+// Only TE interprets discovery metadata. An empty payload means explicit selection.
+constexpr plugin::Metadata Auto()
+{
+    return {1, {1}};
+}
+
+template<size_t N>
+constexpr plugin::Metadata AutoIfDevice(const char (&pattern)[N])
+{
+    static_assert(N >= 2 && N <= sizeof(plugin::Metadata::data), "Invalid device pattern length");
+    plugin::Metadata rule{static_cast<unsigned char>(N), {2}};
+    for (size_t i = 0; i + 1 < N; ++i) {
+        rule.data[i + 1] = static_cast<unsigned char>(pattern[i]);
+    }
+    return rule;
+}
+
 struct TransportFactory : plugin::Factory<Transport, const std::string &> {
     static constexpr auto id = "datasystem.transport/1";
 };

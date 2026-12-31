@@ -7,6 +7,7 @@
 #include <vector>
 #include <datasystem/resource_desc.h>
 #include <datasystem/status.h>
+#include "plugin/loader.h"
 
 namespace datasystem::v2 {
 
@@ -56,6 +57,10 @@ public:
     /// @param[out] out Confirmed attributes only, valid on success.
     /// @return K_OK, K_NOT_SUPPORTED if inapplicable, or the original probe error.
     virtual Status Probe(const ProbeInput &input, ProbeResult &out) const = 0;
+};
+
+struct PlatformFactory : plugin::Factory<Platform> {
+    static constexpr auto id = "datasystem.platform/1";
 };
 
 }  // namespace datasystem::v2
