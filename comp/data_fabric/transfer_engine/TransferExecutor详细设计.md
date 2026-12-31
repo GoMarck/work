@@ -143,7 +143,7 @@ classDiagram
 | 函数签名 | 调用时机与交付结果 |
 | --- | --- |
 | `std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHost, bool ascendHbm)` | 初始化时按启用集合和场景生成稳定的候选顺序 |
-| `Status SelectRoute(const BatchID &batchId, RequestID id, const std::vector<std::reference_wrapper<Transport>> &ordered, Transport *&out)` | 提交前依次询问候选。成功时借用已选实例，失败时 `out` 为空 |
+| `Status SelectRoute(const BatchID &batchId, RequestID id, const std::vector<std::reference_wrapper<Transport>> &ordered, size_t &selected)` | 提交前依次询问候选。成功时 `selected` 为本次候选列表中的下标，失败时等于 `ordered.size()` |
 
 | 类型 | 创建与回收 | 负责的状态 |
 | --- | --- | --- |
@@ -629,11 +629,22 @@ if (status.IsOk()) {
 <details>
 <summary>内存直传的 SelectRoute 实现示例（C++17）</summary>
 
-下例在 `datasystem::v2` 中使用 `Transport`。`MemoryOrder` 在初始化时生成各场景的顺序。请求到达后，TE 按此顺序保留两端匹配且已完成必要登记准备的实例，排除本次尝试已确认不可用的后端。TE 持有实例，`out` 借用所选后端，失败时为空。后端返回 `K_NOT_READY` 时，此处已没有可补充的本地登记信息，继续查询其他候选。若无后端可用，保留就绪错误。
+下例在 `datasystem::v2` 中使用 `Transport`。`MemoryOrder` 在初始化时生成各场景的顺序。请求到达后，TE 按此顺序保留两端匹配且已完成必要登记准备的实例，排除本次尝试已确认不可用的后端。TE 持有实例。成功时，调用方通过 `ordered[selected].get()` 取得后端引用。下标仅在本次候选列表中有效，不能作为后端标识跨列表复用。失败时 `selected` 等于 `ordered.size()`，调用方不访问列表。后端返回 `K_NOT_READY` 时，此处已没有可补充的本地登记信息，继续查询其他候选。若无后端可用，保留就绪错误。
 
 ```cpp
-#include <set>
+#include "datasystem/transfer_engine/core/route.h"
 
+#include <cstddef>
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
+#include "datasystem/transfer_engine/transport/transport.h"
+
+namespace datasystem::v2 {
 
 /// Build the preference order once per scenario at initialization.
 /// @param[in] enabled Names of successfully started memory transports.
@@ -643,7 +654,7 @@ if (status.IsOk()) {
 std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHost, bool ascendHbm)
 {
     std::vector<std::string> order;
-    auto take = [&](const char *name) {
+    auto take = [&](const std::string &name) {
         if (enabled.erase(name)) {
             order.emplace_back(name);
         }
@@ -669,18 +680,18 @@ std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHos
 /// @param[in] batchId Valid execution batch owned by this engine.
 /// @param[in] id Original request index with validated ranges and permissions.
 /// @param[in] ordered Eligible backends in the fixed order for this scenario.
-/// @param[out] out Borrowed backend on success, nullptr on failure.
+/// @param[out] selected Index into ordered on success, ordered.size() on failure.
 /// @return K_OK on selection, or the reason no backend was selected.
 Status SelectRoute(const BatchID &batchId, RequestID id,
                    const std::vector<std::reference_wrapper<Transport>> &ordered,
-                   Transport *&out)
+                   size_t &selected)
 {
-    out = nullptr;
+    selected = ordered.size();
     Status pending = Status::OK();
-    for (Transport &backend : ordered) {
-        Status status = backend.Query(batchId, id);
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        Status status = ordered[i].get().Query(batchId, id);
         if (status.IsOk()) {
-            out = &backend;
+            selected = i;
             return status;
         }
         if (status.GetCode() == K_NOT_READY) {
@@ -691,6 +702,8 @@ Status SelectRoute(const BatchID &batchId, RequestID id,
     }
     return pending.IsOk() ? Status(K_NOT_SUPPORTED, "No eligible memory transport") : pending;
 }
+
+}  // namespace datasystem::v2
 ```
 
 </details>

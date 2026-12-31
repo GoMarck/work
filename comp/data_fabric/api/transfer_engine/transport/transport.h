@@ -1,4 +1,5 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_TRANSPORT_H
+#define DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_TRANSPORT_H
 
 #include <chrono>
 #include <cstddef>
@@ -12,8 +13,9 @@
 #include <variant>
 #include <vector>
 
-#include <datasystem/transfer_engine.h>
-#include "plugin/plugin_loader.h"
+#include "datasystem/plugin/plugin_loader.h"
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
 
 namespace datasystem::v2 {
 
@@ -209,7 +211,9 @@ constexpr plugin::Metadata AutoIfDevice(const char (&pattern)[N])
 }
 
 struct TransportFactory : plugin::PluginFactory<Transport, const std::string &> {
-    static constexpr auto id = "datasystem.transport/1";
+    static constexpr char id[] = "datasystem.transport/1";
 };
 
 } // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_TRANSPORT_H

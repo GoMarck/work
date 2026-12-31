@@ -1,4 +1,5 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_H
+#define DATASYSTEM_TRANSFER_ENGINE_H
 
 #include <cstddef>
 #include <cstdint>
@@ -11,8 +12,8 @@
 #include <utility>
 #include <vector>
 
-#include <datasystem/resource_desc.h>
-#include <datasystem/status.h>
+#include "datasystem/resource_desc.h"
+#include "datasystem/status.h"
 
 namespace datasystem::v2 {
 using SegmentID = uint64_t;
@@ -260,3 +261,5 @@ private:
     std::unique_ptr<State> state_;
 };
 } // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_H

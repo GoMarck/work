@@ -1,7 +1,15 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_CORE_ROUTE_H
+#define DATASYSTEM_TRANSFER_ENGINE_CORE_ROUTE_H
 
+#include <cstddef>
+#include <functional>
 #include <set>
-#include "transfer_engine/transport/transport.h"
+#include <string>
+#include <vector>
+
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
+#include "datasystem/transfer_engine/transport/transport.h"
 
 namespace datasystem::v2 {
 
@@ -16,10 +24,12 @@ std::vector<std::string> MemoryOrder(std::set<std::string> enabled, bool sameHos
 /// @param[in] batchId Valid execution batch owned by this engine.
 /// @param[in] id Original request index with validated ranges and permissions.
 /// @param[in] ordered Eligible backends in the fixed order for this scenario.
-/// @param[out] out Borrowed backend on success, nullptr on failure.
+/// @param[out] selected Index into ordered on success, ordered.size() on failure.
 /// @return K_OK on selection, or the reason no backend was selected.
 Status SelectRoute(const BatchID &batchId, RequestID id,
                    const std::vector<std::reference_wrapper<Transport>> &ordered,
-                   Transport *&out);
+                   size_t &selected);
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_CORE_ROUTE_H

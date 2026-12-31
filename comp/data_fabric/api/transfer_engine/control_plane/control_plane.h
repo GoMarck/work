@@ -1,9 +1,14 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_CONTROL_PLANE_CONTROL_PLANE_H
+#define DATASYSTEM_TRANSFER_ENGINE_CONTROL_PLANE_CONTROL_PLANE_H
 
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
-#include <datasystem/transfer_engine.h>
+#include <string>
+
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
 
 namespace datasystem::v2 {
 
@@ -39,3 +44,5 @@ private:
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_CONTROL_PLANE_CONTROL_PLANE_H

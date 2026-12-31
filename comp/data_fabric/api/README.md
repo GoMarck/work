@@ -4,6 +4,22 @@
 
 **以源码声明核对签名，以详细设计核对行为。** 用户可见的类型、字段顺序、默认实参、重载、所有权和返回类型以这里的声明为准。变更时同时更新概要设计、详细设计中的摘录及验证用例。内部头文件固定模块间调用边界，私有记录、队列、设备句柄和线程实现由模块维护。这些文件供设计评审和编译检查，包含插件导出与工厂的可编译模板，尚不包含生产加载器实现、生成的插件索引或原生扩展二进制。
 
+### 头文件规范
+
+- 保护宏由完整包含路径转换为大写，`/` 和 `.` 替换为 `_`。例如 `datasystem/plugin/plugin_loader.h` 使用 `#ifndef DATASYSTEM_PLUGIN_PLUGIN_LOADER_H`、`#define DATASYSTEM_PLUGIN_PLUGIN_LOADER_H` 和 `#endif  // DATASYSTEM_PLUGIN_PLUGIN_LOADER_H`。
+- 按 [Google C++ 头文件包含顺序](https://google.github.io/styleguide/cppguide.html#Names_and_Order_of_Includes) 分组。实现文件或针对单个头文件的测试先包含对应头文件，随后依次为 C 系统头文件、C++ 标准库、其他库、本仓库头文件。组间空一行，组内按路径字母顺序排列，省略空组。每个文件直接包含自身所用声明。
+- 标准库和系统头文件使用尖括号。第三方库遵循其包含约定。仓内头文件一律使用双引号，路径从 `datasystem/` 开始。新旧版本的包含顺序兼容测试单独保留两种条件分支。
+- 普通必填对象通过引用传递，只读入参加 `const`，出参置于末尾。原始内存地址、可省略的输出、可缺失的借用结果和动态库 ABI 可使用指针，并在接口旁说明其含义与有效期。所有权转移继续使用智能指针。
+
+| 类型 | 源码位置 | 包含示例 |
+| --- | --- | --- |
+| 公开 | `include/datasystem/status.h` | `#include "datasystem/status.h"` |
+| 内部 | `plugin/plugin_export.h` | `#include "datasystem/plugin/plugin_export.h"` |
+| 内部 | `allocator/factory.h` | `#include "datasystem/allocator/factory.h"` |
+| 内部 | `transfer_engine/transport/transport.h` | `#include "datasystem/transfer_engine/transport/transport.h"` |
+
+内部路径由 [CMake 和 Bazel 的私有包含路径](../transfer_engine/详细设计.md#94-cmake-与-bazel-构建约定)提供，公开安装目录保持不变。
+
 ## 1. 用户入口
 
 | 主仓文件 | 接口与约束 |
@@ -12,7 +28,7 @@
 | [include/datasystem/resource_desc.h](include/datasystem/resource_desc.h) | Allocator 维护的 `MemoryDesc`、`StorageDesc` 与 `Location`。TE 直接使用同一组类型 |
 | [include/datasystem/buffer_allocator.h](include/datasystem/buffer_allocator.h) | `BufferAllocator` 返回可直接提交的指针。使用 [Describe](../allocator/BufferAllocator详细设计.md) 描述登记大块 |
 | [include/datasystem/storage_allocator.h](include/datasystem/storage_allocator.h) | `StorageAllocator` 返回位置及范围，调用方保存原分配用于归还。见 [StorageAllocator](../allocator/StorageAllocator详细设计.md) |
-| [include/datasystem/status.h](include/datasystem/status.h) | 转引主仓 `<datasystem/utils/status.h>`。独立源码包和安装包携带这份共享定义。新增状态码的集成要求见[安装布局](../transfer_engine/详细设计.md#公开头文件与安装布局) |
+| [include/datasystem/status.h](include/datasystem/status.h) | 转引主仓 `"datasystem/utils/status.h"`。独立源码包和安装包携带这份共享定义。新增状态码的集成要求见[安装布局](../transfer_engine/详细设计.md#公开头文件与安装布局) |
 | [python/yr/datasystem/v2/__init__.py](python/yr/datasystem/v2/__init__.py) 和 [__init__.pyi](python/yr/datasystem/v2/__init__.pyi) | `from yr.datasystem.v2 import TransferEngine`。绑定代码在 `transfer_engine/bindings/`，扩展安装到同一 v2 子包 |
 
 [新旧版本共存](../transfer_engine/详细设计.md#新旧版本共存)期间，主仓保持已有的 C++ 类型和 Python 导入不变。两套 API 分别使用匹配的库、实例和对端协议。
@@ -34,21 +50,33 @@
 
 ## 3. 验证
 
-在本目录运行以下检查。`DS_ROOT` 指向包含现有 TE 和公共状态头文件的主仓。独立模式无需提供旧 TE 头文件搜索路径。
+在本目录运行以下检查。`DS_ROOT` 指向包含现有 TE 和公共状态头文件的主仓。独立模式无需提供旧 TE 头文件搜索路径。检查时用临时目录模拟构建系统的内部包含路径。公开接口检查只使用公开搜索路径。
 
 ```sh
-c++ -std=c++17 -Iinclude -I"$DS_ROOT/include" -fsyntax-only tests/ut/transfer_engine/public_api_test.cpp
-c++ -std=c++17 -Iinclude -I"$DS_ROOT/include" -I. -fsyntax-only tests/ut/transfer_engine/module_api_test.cpp
-for order in TE_V1_FIRST TE_V1_LAST; do
-    c++ -std=c++17 -Iinclude -I"$DS_ROOT/include" -I"$DS_ROOT/transfer_engine/include" \
-        -D"$order" -fsyntax-only tests/ut/transfer_engine/public_api_test.cpp
-done
-for kind in TRANSPORT PLATFORM BUFFER STORAGE; do
-    c++ -std=c++17 -Iinclude -I. -I"$DS_ROOT/include" -fsyntax-only \
-        "-DDS_TEST_$kind" '-DDS_PLUGIN_BUILD_ID="contract-test"' tests/ut/plugin/plugin_api_test.cpp || exit 1
-done
+(
+    set -eu
+    private_include=$(mktemp -d)
+    trap 'rm -rf "$private_include"' EXIT
+    mkdir "$private_include/datasystem"
+    for module in transfer_engine allocator plugin; do
+        ln -s "$PWD/$module" "$private_include/datasystem/$module"
+    done
 
-python3 -m pytest tests/python/transfer_engine/test_v2_api.py::test_v2_exports
+    c++ -std=c++17 -Iinclude -I"$DS_ROOT/include" -fsyntax-only tests/ut/transfer_engine/public_api_test.cpp
+    for order in TE_V1_FIRST TE_V1_LAST; do
+        c++ -std=c++17 -Iinclude -I"$DS_ROOT/include" -I"$DS_ROOT/transfer_engine/include" \
+            -D"$order" -fsyntax-only tests/ut/transfer_engine/public_api_test.cpp
+    done
+
+    c++ -std=c++17 -Iinclude -I"$private_include" -I"$DS_ROOT/include" \
+        -fsyntax-only tests/ut/transfer_engine/module_api_test.cpp
+    for kind in TRANSPORT PLATFORM BUFFER STORAGE; do
+        c++ -std=c++17 -Iinclude -I"$private_include" -I"$DS_ROOT/include" -fsyntax-only \
+            "-DDS_TEST_$kind" '-DDS_PLUGIN_BUILD_ID="contract-test"' tests/ut/plugin/plugin_api_test.cpp
+    done
+
+    python3 -m pytest tests/python/transfer_engine/test_v2_api.py::test_v2_exports
+)
 ```
 
 [插件接口检查](tests/ut/plugin/plugin_api_test.cpp)用四个编译单元分别校验工厂、导出宏、记录偏移和创建签名。测试用的构建标识只用于编译检查。实际构建与加载验收见[同包二进制与失败验收](../plugin/详细设计.md#同包二进制与失败验收)。

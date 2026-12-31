@@ -1,12 +1,15 @@
-#pragma once
+#ifndef DATASYSTEM_ALLOCATOR_FACTORY_H
+#define DATASYSTEM_ALLOCATOR_FACTORY_H
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
-#include <datasystem/buffer_allocator.h>
-#include <datasystem/storage_allocator.h>
-#include "plugin/plugin_loader.h"
+
+#include "datasystem/buffer_allocator.h"
+#include "datasystem/plugin/plugin_loader.h"
+#include "datasystem/status.h"
+#include "datasystem/storage_allocator.h"
 
 namespace datasystem::v2 {
 
@@ -30,11 +33,13 @@ struct AllocatorFactory : plugin::PluginFactory<Product, uint64_t, const std::st
 };
 
 struct BufferAllocatorFactory : AllocatorFactory<BufferAllocator> {
-    static constexpr auto id = "datasystem.buffer_allocator/1";
+    static constexpr char id[] = "datasystem.buffer_allocator/1";
 };
 
 struct StorageAllocatorFactory : AllocatorFactory<StorageAllocator> {
-    static constexpr auto id = "datasystem.storage_allocator/1";
+    static constexpr char id[] = "datasystem.storage_allocator/1";
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_ALLOCATOR_FACTORY_H

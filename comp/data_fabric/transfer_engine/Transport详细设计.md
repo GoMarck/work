@@ -153,7 +153,7 @@ flowchart LR
 
 ### 4.1 类图
 
-`datasystem::v2::Transport` 的公开接口按 [`transport.h`](../api/transfer_engine/transport/transport.h) 中的声明顺序排列。`+` 表示 `public`。两个注册接口的 `attrs` 均为可选出参，默认值为 `nullptr`。派生类使用的受保护访问器见 [4.6 组件接口设计](#46-组件接口设计)。
+`datasystem::v2::Transport` 的公开接口按 [`transport.h`](../api/transfer_engine/transport/transport.h) 中的声明顺序排列。`+` 表示 `public`。两个注册接口的 `attrs` 均为可选出参。`nullptr` 表示省略导出，非空指针表示需要导出，即使输出字节串为空也有别于省略导出。派生类使用的受保护访问器见 [4.6 组件接口设计](#46-组件接口设计)。
 
 ```mermaid
 classDiagram
@@ -191,7 +191,8 @@ classDiagram
 <summary>展开 transport.h 完整声明、英文参数注释与默认实现</summary>
 
 ```cpp
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_TRANSPORT_H
+#define DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_TRANSPORT_H
 
 #include <chrono>
 #include <cstddef>
@@ -205,8 +206,9 @@ classDiagram
 #include <variant>
 #include <vector>
 
-#include <datasystem/transfer_engine.h>
-#include "plugin/plugin_loader.h"
+#include "datasystem/plugin/plugin_loader.h"
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
 
 namespace datasystem::v2 {
 
@@ -402,10 +404,12 @@ constexpr plugin::Metadata AutoIfDevice(const char (&pattern)[N])
 }
 
 struct TransportFactory : plugin::PluginFactory<Transport, const std::string &> {
-    static constexpr auto id = "datasystem.transport/1";
+    static constexpr char id[] = "datasystem.transport/1";
 };
 
 } // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_TRANSPORT_H
 ```
 
 </details>

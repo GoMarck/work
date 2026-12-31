@@ -1,6 +1,17 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_CORE_SEGMENT_MANAGER_H
+#define DATASYSTEM_TRANSFER_ENGINE_CORE_SEGMENT_MANAGER_H
 
-#include "transfer_engine/transport/transport.h"
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "datasystem/resource_desc.h"
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
+#include "datasystem/transfer_engine/transport/transport.h"
 
 namespace datasystem::v2 {
 
@@ -87,3 +98,5 @@ private:
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_CORE_SEGMENT_MANAGER_H

@@ -1,11 +1,13 @@
-#pragma once
+#ifndef DATASYSTEM_BUFFER_ALLOCATOR_H
+#define DATASYSTEM_BUFFER_ALLOCATOR_H
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <datasystem/resource_desc.h>
-#include <datasystem/status.h>
+
+#include "datasystem/resource_desc.h"
+#include "datasystem/status.h"
 
 namespace datasystem::v2 {
 
@@ -42,3 +44,5 @@ public:
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_BUFFER_ALLOCATOR_H

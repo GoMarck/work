@@ -1,14 +1,17 @@
-#pragma once
+#ifndef DATASYSTEM_PLUGIN_PLUGIN_LOADER_H
+#define DATASYSTEM_PLUGIN_PLUGIN_LOADER_H
 
 #include <array>
 #include <cstddef>
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
-#include <datasystem/status.h>
-#include "plugin/plugin_export.h"
+
+#include "datasystem/plugin/plugin_export.h"
+#include "datasystem/status.h"
 
 namespace datasystem::plugin {
 
@@ -20,24 +23,23 @@ struct PluginInfo {
 // Generated once for the host. Entries and file names have static storage duration.
 struct IndexEntry {
     Record record;
-    const char *fileName;
+    std::string_view fileName;
     std::array<unsigned char, 32> sha256;
 };
-
-/// Generated in the host. No plugin needs to call this function.
-/// @param[out] count Number of immutable entries.
-/// @return Pointer to the first entry, or nullptr for an empty package.
-const IndexEntry *PackageEntries(size_t &count) noexcept;
 
 class PluginLoader {
 public:
     /// @param[in] directory Trusted directory selected by the hosting library.
-    /// @param[in] entries Immutable package index, null only for an empty package.
-    /// @param[in] count Number of entries in the index.
-    PluginLoader(const std::string &directory, const IndexEntry *entries, size_t count)
-        : directory_(directory), entries_(entries), count_(count)
+    /// @param[in] entries Immutable package index. Must outlive this loader.
+    template<size_t N>
+    PluginLoader(const std::string &directory, const std::array<IndexEntry, N> &entries)
+        : directory_(directory), entries_(entries.data()), count_(N)
     {
     }
+
+    // Never borrow an index from a temporary array.
+    template<size_t N>
+    PluginLoader(const std::string &, const std::array<IndexEntry, N> &&) = delete;
 
     /// @tparam F Concrete factory type identifying the requested plugin interface.
     /// @param[out] out Matching entries, empty on failure.
@@ -62,11 +64,7 @@ public:
     {
         out.binding_.reset();
         std::shared_ptr<const void> binding;
-        auto valid = [](const void *slot) noexcept {
-            using Creator = typename F::Creator;
-            return slot && *static_cast<const Creator *>(slot) != nullptr;
-        };
-        Status rc = LoadById(F::id, name, valid, binding);
+        Status rc = LoadById(F::id, name, ValidCreator<F>, binding);
         if (rc.IsOk()) {
             out.binding_ = std::move(binding);
         }
@@ -75,13 +73,20 @@ public:
 
 private:
     // The host implements these two non-template operations and owns the process cache.
-    Status ListById(const char *id, std::vector<PluginInfo> &out) const;
-    using CreatorCheck = bool (*)(const void *) noexcept;
-    Status LoadById(const char *id, const std::string &name, CreatorCheck valid,
+    Status ListById(std::string_view id, std::vector<PluginInfo> &out) const;
+    using CreatorCheck = bool(const void *) noexcept;
+    template<class F>
+    static bool ValidCreator(const void *slot) noexcept
+    {
+        using Creator = typename F::Creator;
+        return slot && *static_cast<const Creator *>(slot) != nullptr;
+    }
+
+    Status LoadById(std::string_view id, const std::string &name, CreatorCheck &valid,
                     std::shared_ptr<const void> &out) const;
 
     const std::string directory_;
-    const IndexEntry *const entries_;
+    const IndexEntry *const entries_;  // Internal view of the static array, never dereferenced if count_ == 0.
     const size_t count_;
 };
 
@@ -137,3 +142,5 @@ private:
 };
 
 }  // namespace datasystem::plugin
+
+#endif  // DATASYSTEM_PLUGIN_PLUGIN_LOADER_H

@@ -1,6 +1,11 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_CORE_TRANSFER_EXECUTOR_H
+#define DATASYSTEM_TRANSFER_ENGINE_CORE_TRANSFER_EXECUTOR_H
 
-#include <datasystem/transfer_engine.h>
+#include <memory>
+#include <vector>
+
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
 
 namespace datasystem::v2 {
 
@@ -29,3 +34,5 @@ private:
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_CORE_TRANSFER_EXECUTOR_H

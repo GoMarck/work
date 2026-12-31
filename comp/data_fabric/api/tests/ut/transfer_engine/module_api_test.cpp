@@ -1,17 +1,29 @@
 // Internal declarations must compile without loading or including a vendor SDK.
-#include "transfer_engine/control_plane/control_plane.h"
-#include "transfer_engine/core/route.h"
-#include "transfer_engine/core/segment_manager.h"
-#include "transfer_engine/core/transfer_executor.h"
-#include "transfer_engine/platform/platform.h"
-#include "transfer_engine/transport/hixl/hixl_transport.h"
-#include "transfer_engine/transport/shm/shm_transport.h"
-#include "transfer_engine/transport/tcp/tcp_transport.h"
-#include "transfer_engine/transport/ub/ub_transport.h"
+#include <cstddef>
+#include <functional>
+#include <string>
 #include <type_traits>
+#include <vector>
+
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
+#include "datasystem/transfer_engine/control_plane/control_plane.h"
+#include "datasystem/transfer_engine/core/route.h"
+#include "datasystem/transfer_engine/core/segment_manager.h"
+#include "datasystem/transfer_engine/core/transfer_executor.h"
+#include "datasystem/transfer_engine/platform/platform.h"
+#include "datasystem/transfer_engine/transport/hixl/hixl_transport.h"
+#include "datasystem/transfer_engine/transport/shm/shm_transport.h"
+#include "datasystem/transfer_engine/transport/tcp/tcp_transport.h"
+#include "datasystem/transfer_engine/transport/transport.h"
+#include "datasystem/transfer_engine/transport/ub/ub_transport.h"
 
 namespace {
 namespace v2 = datasystem::v2;
+
+using Candidates = std::vector<std::reference_wrapper<v2::Transport>>;
+static_assert(std::is_same_v<decltype(&v2::SelectRoute),
+                             v2::Status (*)(const v2::BatchID &, v2::RequestID, const Candidates &, size_t &)>);
 
 template <typename T>
 constexpr bool HasTransportApi = std::is_convertible_v<T *, v2::Transport *> &&

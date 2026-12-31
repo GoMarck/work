@@ -1,13 +1,15 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_PLATFORM_PLATFORM_H
+#define DATASYSTEM_TRANSFER_ENGINE_PLATFORM_PLATFORM_H
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
-#include <datasystem/resource_desc.h>
-#include <datasystem/status.h>
-#include "plugin/plugin_loader.h"
+
+#include "datasystem/plugin/plugin_loader.h"
+#include "datasystem/resource_desc.h"
+#include "datasystem/status.h"
 
 namespace datasystem::v2 {
 
@@ -60,7 +62,9 @@ public:
 };
 
 struct PlatformFactory : plugin::PluginFactory<Platform> {
-    static constexpr auto id = "datasystem.platform/1";
+    static constexpr char id[] = "datasystem.platform/1";
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_PLATFORM_PLATFORM_H

@@ -1,15 +1,23 @@
 // Compile once for the standalone package and in both include orders in the host.
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
 #if defined(TE_V1_FIRST)
-#include <datasystem/transfer_engine/transfer_engine.h>
+#include "datasystem/transfer_engine/transfer_engine.h"
 #endif
 
-#include <datasystem/transfer_engine.h>
-#include <datasystem/buffer_allocator.h>
-#include <datasystem/storage_allocator.h>
-#include <type_traits>
+#include "datasystem/buffer_allocator.h"
+#include "datasystem/resource_desc.h"
+#include "datasystem/status.h"
+#include "datasystem/storage_allocator.h"
+#include "datasystem/transfer_engine.h"
 
 #if defined(TE_V1_LAST)
-#include <datasystem/transfer_engine/transfer_engine.h>
+#include "datasystem/transfer_engine/transfer_engine.h"
 #endif
 
 #if defined(TE_V1_FIRST) || defined(TE_V1_LAST)

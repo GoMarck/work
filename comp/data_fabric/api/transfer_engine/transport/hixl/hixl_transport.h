@@ -1,6 +1,15 @@
-#pragma once
+#ifndef DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_HIXL_HIXL_TRANSPORT_H
+#define DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_HIXL_HIXL_TRANSPORT_H
 
-#include "transfer_engine/transport/transport.h"
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "datasystem/status.h"
+#include "datasystem/transfer_engine.h"
+#include "datasystem/transfer_engine/transport/transport.h"
 
 namespace datasystem::v2 {
 
@@ -31,3 +40,5 @@ private:
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_TRANSFER_ENGINE_TRANSPORT_HIXL_HIXL_TRANSPORT_H

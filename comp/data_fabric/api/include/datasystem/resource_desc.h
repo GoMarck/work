@@ -1,4 +1,5 @@
-#pragma once
+#ifndef DATASYSTEM_RESOURCE_DESC_H
+#define DATASYSTEM_RESOURCE_DESC_H
 
 #include <cstddef>
 #include <cstdint>
@@ -57,3 +58,5 @@ private:
 };
 
 }  // namespace datasystem::v2
+
+#endif  // DATASYSTEM_RESOURCE_DESC_H

@@ -1,15 +1,33 @@
 // Compile-only contract. Define a single DS_TEST_* switch to check one plugin translation unit.
-#include "allocator/factory.h"
-#include "transfer_engine/platform/platform.h"
-#include "transfer_engine/transport/transport.h"
-#include "transfer_engine/transport/ub/ub_transport.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
+
+#include "datasystem/allocator/factory.h"
+#include "datasystem/buffer_allocator.h"
+#include "datasystem/plugin/plugin_export.h"
+#include "datasystem/plugin/plugin_loader.h"
+#include "datasystem/resource_desc.h"
+#include "datasystem/status.h"
+#include "datasystem/storage_allocator.h"
+#include "datasystem/transfer_engine/platform/platform.h"
+#include "datasystem/transfer_engine/transport/transport.h"
+#include "datasystem/transfer_engine/transport/ub/ub_transport.h"
 
 namespace datasystem::v2 {
+using plugin::IndexEntry;
 using plugin::PluginInfo;
 using plugin::PluginLoader;
 using plugin::Record;
+
+static_assert(std::is_constructible_v<PluginLoader, const std::string &, const std::array<IndexEntry, 0> &>);
+static_assert(std::is_constructible_v<PluginLoader, const std::string &, const std::array<IndexEntry, 2> &>);
+static_assert(!std::is_constructible_v<PluginLoader, const std::string &, std::array<IndexEntry, 2> &&>);
 
 template<class F, class Product, class... Args>
 constexpr bool CheckFactory =

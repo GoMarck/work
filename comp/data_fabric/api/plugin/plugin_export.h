@@ -1,4 +1,5 @@
-#pragma once
+#ifndef DATASYSTEM_PLUGIN_PLUGIN_EXPORT_H
+#define DATASYSTEM_PLUGIN_PLUGIN_EXPORT_H
 
 // Package-private ABI. This header has no target runtime or device SDK dependencies.
 namespace datasystem::plugin {
@@ -32,18 +33,22 @@ using Entry = const Descriptor *(*)() noexcept;
 namespace detail {
 __attribute__((visibility("hidden"))) inline LogSink logSink = nullptr;
 
-template<unsigned N>
-constexpr void CopyField(char (&dst)[N], const char *src)
+template<unsigned N, unsigned M>
+constexpr void CopyField(char (&dst)[N], const char (&src)[M])
 {
-    for (unsigned i = 0; src[i] != '\0'; ++i) {
-        if (i + 1 >= N) {
-            throw "Plugin field exceeds its v1 record";
+    if (M > N || src[M - 1] != '\0') {
+        throw "Invalid size or missing terminator in plugin field";
+    }
+    for (unsigned i = 0; i + 1 < M; ++i) {
+        if (src[i] == '\0') {
+            throw "Embedded null in plugin field";
         }
         dst[i] = src[i];
     }
 }
 
-constexpr Record Describe(const char *id, const char *name, Metadata metadata = {})
+template<unsigned I, unsigned N>
+constexpr Record Describe(const char (&id)[I], const char (&name)[N], Metadata metadata = {})
 {
     Record r{};
     CopyField(r.interfaceId, id);
@@ -81,3 +86,5 @@ constexpr Record Describe(const char *id, const char *name, Metadata metadata = 
 #define DS_DETAIL_PICK(_1, _2, _3, _4, Macro, ...) Macro
 #define DS_EXPORT_PLUGIN(...) \
     DS_DETAIL_PICK(__VA_ARGS__, DS_DETAIL_EXPORT4, DS_DETAIL_EXPORT3, unused)(__VA_ARGS__)
+
+#endif  // DATASYSTEM_PLUGIN_PLUGIN_EXPORT_H
