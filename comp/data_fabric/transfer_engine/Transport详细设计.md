@@ -206,7 +206,7 @@ classDiagram
 #include <vector>
 
 #include <datasystem/transfer_engine.h>
-#include "plugin/loader.h"
+#include "plugin/plugin_loader.h"
 
 namespace datasystem::v2 {
 
@@ -401,7 +401,7 @@ constexpr plugin::Metadata AutoIfDevice(const char (&pattern)[N])
     return rule;
 }
 
-struct TransportFactory : plugin::Factory<Transport, const std::string &> {
+struct TransportFactory : plugin::PluginFactory<Transport, const std::string &> {
     static constexpr auto id = "datasystem.transport/1";
 };
 
@@ -431,7 +431,7 @@ struct TransportFactory : plugin::Factory<Transport, const std::string &> {
 
 `Auto` 和 `AutoIfDevice` 是 TE 所属的编译期辅助函数，仅在导出声明中生成[发现信息](../plugin/详细设计.md#构建记录与主库索引)。同一实现的编译规则无需重复声明设备条件。
 
-`TransportFactory` 继承 `plugin::Factory<Transport, const std::string &>`，接口标识为 `datasystem.transport/1`。例如，UB 在实现文件中通过 `DS_EXPORT_PLUGIN(TransportFactory, "ub", UBTransport, AutoIfDevice("/dev/uburma/*"))` 导出工厂。TE 通过同一实现名匹配配置、工厂和已登记属性。设备库由相应插件链接。参见 [UB 开发视图](UB详细设计.md#42-开发视图)、[插件定义与导出](../plugin/详细设计.md#开发者扩展接口)和[依赖与链接边界](详细设计.md#91-基础依赖与链接边界)。
+`TransportFactory` 继承 `plugin::PluginFactory<Transport, const std::string &>`，接口标识为 `datasystem.transport/1`。例如，UB 在实现文件中通过 `DS_EXPORT_PLUGIN(TransportFactory, "ub", UBTransport, AutoIfDevice("/dev/uburma/*"))` 导出工厂。TE 通过同一实现名匹配配置、工厂和已登记属性。设备库由相应插件链接。参见 [UB 开发视图](UB详细设计.md#42-开发视图)、[插件定义与导出](../plugin/详细设计.md#开发者扩展接口)和[依赖与链接边界](详细设计.md#91-基础依赖与链接边界)。
 
 ### 4.3 关键交互
 

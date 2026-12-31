@@ -30,7 +30,7 @@
 | Allocator 工厂 | [factory.h](allocator/factory.h) | 两类工厂按容量与 JSON 初始化插件，成功后交付独立实例。应用头文件不依赖插件框架 |
 | Transport | [transport.h](transfer_engine/transport/transport.h) | 描述、工厂、批次访问器、异步提交、状态交付和排空。各参数的生命周期和并发规则见[扩展契约](../transfer_engine/Transport详细设计.md#54-transport-接口契约) |
 | 内存后端 | [UB](transfer_engine/transport/ub/ub_transport.h)、[HIXL](transfer_engine/transport/hixl/hixl_transport.h)、[SHM](transfer_engine/transport/shm/shm_transport.h)、[TCP](transfer_engine/transport/tcp/tcp_transport.h) | 各自实现同一 Transport 接口，驱动与协议依赖留在各插件内 |
-| Plugin | [loader.h](plugin/loader.h)、[export.h](plugin/export.h) | 发现记录、入口布局、导出宏、枚举、加载和创建模板。导出规则见[插件详细设计](../plugin/详细设计.md#开发者扩展接口) |
+| Plugin | [plugin_loader.h](plugin/plugin_loader.h)、[plugin_export.h](plugin/plugin_export.h) | 发现记录、入口布局、导出宏、枚举、加载和创建模板。导出规则见[插件详细设计](../plugin/详细设计.md#开发者扩展接口) |
 
 ## 3. 验证
 

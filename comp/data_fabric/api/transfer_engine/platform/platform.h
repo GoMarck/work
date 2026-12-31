@@ -7,7 +7,7 @@
 #include <vector>
 #include <datasystem/resource_desc.h>
 #include <datasystem/status.h>
-#include "plugin/loader.h"
+#include "plugin/plugin_loader.h"
 
 namespace datasystem::v2 {
 
@@ -59,7 +59,7 @@ public:
     virtual Status Probe(const ProbeInput &input, ProbeResult &out) const = 0;
 };
 
-struct PlatformFactory : plugin::Factory<Platform> {
+struct PlatformFactory : plugin::PluginFactory<Platform> {
     static constexpr auto id = "datasystem.platform/1";
 };
 

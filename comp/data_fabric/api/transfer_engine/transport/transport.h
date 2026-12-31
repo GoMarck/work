@@ -13,7 +13,7 @@
 #include <vector>
 
 #include <datasystem/transfer_engine.h>
-#include "plugin/loader.h"
+#include "plugin/plugin_loader.h"
 
 namespace datasystem::v2 {
 
@@ -208,7 +208,7 @@ constexpr plugin::Metadata AutoIfDevice(const char (&pattern)[N])
     return rule;
 }
 
-struct TransportFactory : plugin::Factory<Transport, const std::string &> {
+struct TransportFactory : plugin::PluginFactory<Transport, const std::string &> {
     static constexpr auto id = "datasystem.transport/1";
 };
 

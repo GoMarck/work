@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 #include <datasystem/status.h>
-#include "plugin/export.h"
+#include "plugin/plugin_export.h"
 
 namespace datasystem::plugin {
 
@@ -29,17 +29,17 @@ struct IndexEntry {
 /// @return Pointer to the first entry, or nullptr for an empty package.
 const IndexEntry *PackageEntries(size_t &count) noexcept;
 
-class Loader {
+class PluginLoader {
 public:
     /// @param[in] directory Trusted directory selected by the hosting library.
     /// @param[in] entries Immutable package index, null only for an empty package.
     /// @param[in] count Number of entries in the index.
-    Loader(const std::string &directory, const IndexEntry *entries, size_t count)
+    PluginLoader(const std::string &directory, const IndexEntry *entries, size_t count)
         : directory_(directory), entries_(entries), count_(count)
     {
     }
 
-    /// @tparam F Factory type identifying the requested interface.
+    /// @tparam F Concrete factory type identifying the requested plugin interface.
     /// @param[out] out Matching entries, empty on failure.
     /// @return K_OK for a valid index, including an empty result. No plugin is opened.
     template<class F>
@@ -86,7 +86,7 @@ private:
 };
 
 template<class Product, class... Args>
-class Factory {
+class PluginFactory {
 public:
     using Creator = Status (*)(Args..., std::unique_ptr<Product> &);
 
@@ -132,7 +132,7 @@ public:
     }
 
 private:
-    friend class Loader;
+    friend class PluginLoader;
     std::shared_ptr<const void> binding_;  // Aliases the verified, typed creator slot.
 };
 

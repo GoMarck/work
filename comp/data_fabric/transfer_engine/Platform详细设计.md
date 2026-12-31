@@ -143,7 +143,7 @@ classDiagram
 
 模块声明见 [`platform.h`](../api/transfer_engine/platform/platform.h)。
 
-[`PlatformFactory`](../api/transfer_engine/platform/platform.h) 继承 `plugin::Factory<Platform>`，接口标识为 `datasystem.platform/1`。TE 按平台实现名选择 `host`、`ascend` 或 `cuda`，调用 `factory.Create(out)` 得到 `std::unique_ptr<Platform>`。实现类无参构造，不持有本次 `ProbeInput`，不要求启动同厂商的 Transport。工厂及实例的共享范围见[创建责任](../plugin/详细设计.md#工厂签名与创建责任)。
+[`PlatformFactory`](../api/transfer_engine/platform/platform.h) 继承 `plugin::PluginFactory<Platform>`，接口标识为 `datasystem.platform/1`。TE 按平台实现名选择 `host`、`ascend` 或 `cuda`，调用 `factory.Create(out)` 得到 `std::unique_ptr<Platform>`。实现类无参构造，不持有本次 `ProbeInput`，不要求启动同厂商的 Transport。工厂及实例的共享范围见[创建责任](../plugin/详细设计.md#工厂签名与创建责任)。
 
 | 源码位置 | 交付与依赖 |
 | --- | --- |

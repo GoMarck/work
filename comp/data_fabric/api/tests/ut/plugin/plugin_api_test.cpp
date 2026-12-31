@@ -7,15 +7,16 @@
 #include <type_traits>
 
 namespace datasystem::v2 {
-using plugin::Loader;
 using plugin::PluginInfo;
+using plugin::PluginLoader;
 using plugin::Record;
 
 template<class F, class Product, class... Args>
 constexpr bool CheckFactory =
+    std::is_base_of_v<plugin::PluginFactory<Product, Args...>, F> &&
     std::is_same_v<typename F::Creator, Status (*)(Args..., std::unique_ptr<Product> &)> &&
-    std::is_same_v<decltype(&Loader::Load<F>), Status (Loader::*)(const std::string &, F &) const> &&
-    std::is_same_v<decltype(&Loader::List<F>), Status (Loader::*)(std::vector<PluginInfo> &) const>;
+    std::is_same_v<decltype(&PluginLoader::Load<F>), Status (PluginLoader::*)(const std::string &, F &) const> &&
+    std::is_same_v<decltype(&PluginLoader::List<F>), Status (PluginLoader::*)(std::vector<PluginInfo> &) const>;
 
 static_assert(CheckFactory<TransportFactory, Transport, const std::string &>);
 static_assert(CheckFactory<PlatformFactory, Platform>);

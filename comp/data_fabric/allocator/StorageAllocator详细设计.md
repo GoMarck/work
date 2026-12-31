@@ -240,7 +240,7 @@ flowchart TB
     W --> E["TE"]
     A --> D["StorageDesc 与 Location"]
     E --> D
-    A -->|按类型获取工厂| L["共用 Loader"]
+    A -->|按类型获取工厂| L["共用 PluginLoader"]
     L -.-> I["存储分配器实现"]
     I --> P["空间分配元数据"]
     E --> T["Transport"]

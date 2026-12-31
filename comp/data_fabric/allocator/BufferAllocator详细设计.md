@@ -282,7 +282,7 @@ flowchart TB
     W --> T["TE"]
     A --> D["MemoryDesc"]
     T --> D
-    A -->|按类型获取工厂| L["共用 Loader"]
+    A -->|按类型获取工厂| L["共用 PluginLoader"]
     L -.-> I["内存分配器实现"]
     I --> M["共享映射或设备运行时"]
     I --> J["jemalloc 专用 arena"]
