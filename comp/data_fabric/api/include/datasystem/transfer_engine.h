@@ -265,7 +265,8 @@ public:
      * @param[in] desc Unmodified snapshot returned by the allocator.
      * @param[in] mode Peer access limit for all blocks. Defaults to read and write.
      * @return K_OK if every block meets the transport requirements, K_INVALID for an invalid mode or descriptor.
-     *         On failure, roll back this batch and isolate any range still in use.
+     *         Return the original error after rollback. On K_ROLLBACK_INCOMPLETE keep all blocks alive
+     *         and continue cleanup with UnregisterMemory using the original descriptor.
      */
     Status RegisterMemory(const MemoryDesc &desc, Permission mode = Permission::RDWR);
 
@@ -274,7 +275,8 @@ public:
      * @param[in] ranges Nonempty list of (base address, byte count) pairs.
      * @param[in] mode Peer access limit for all ranges. Defaults to read and write.
      * @return K_OK if every range meets the engine's transport requirements,
-     *         K_INVALID for an invalid mode or range, or the original registration error after rollback or isolation.
+     *         K_INVALID for an invalid mode or range, or the original error after rollback.
+     *         On K_ROLLBACK_INCOMPLETE retain all ranges and pass the full list to UnregisterMemory.
      */
     Status RegisterMemory(const std::vector<std::pair<void *, size_t>> &ranges,
                           Permission mode = Permission::RDWR);
@@ -282,14 +284,16 @@ public:
     /**
      * @brief Stop new accesses and drain a complete allocator batch without freeing its memory.
      * @param[in] desc Original allocator snapshot or its unchanged equivalent.
-     * @return K_OK when drained, K_INVALID for a mismatch, or K_NOT_READY to retry.
+     * @return K_OK after revocation or completed rollback, K_INVALID for a mismatch,
+     *         or K_NOT_READY to retain all ranges and retry the same input.
      */
     Status UnregisterMemory(const MemoryDesc &desc);
 
     /**
      * @brief Stop new accesses and drain a complete external batch without freeing its memory.
      * @param[in] ranges All original (base address, byte count) pairs from one registration.
-     * @return K_OK when drained, K_INVALID for a mismatch, or K_NOT_READY to retry.
+     * @return K_OK after revocation or completed rollback, K_INVALID for a mismatch,
+     *         or K_NOT_READY to retain all ranges and retry the same input.
      */
     Status UnregisterMemory(const std::vector<std::pair<void *, size_t>> &ranges);
 

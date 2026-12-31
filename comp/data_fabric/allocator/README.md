@@ -2,7 +2,7 @@
 
 先读[概要设计](概要设计.md)。[C++ 用户侧接口](概要设计.md#51-c-用户侧接口)列出两类分配器的公开声明。[创建示例](概要设计.md#52-接入变化)说明如何传入类型、容量和 JSON 字符串。[典型使用场景](概要设计.md#3-典型使用场景)从 Worker 为对象申请空间讲起，[分配器与 TE 如何协作](概要设计.md#43-分配器与-te-如何协作)说明如何登记资源和交付位置，[归还与注销](概要设计.md#44-归还注销与异常处理)说明何时可以复用空间。
 
-两类 `Create` 在内部通过[共用插件加载框架](../plugin/详细设计.md#uc3-探测外部内存与创建分配器)选择实现。SHM 和本地存储可单独创建。当前 DataSystem 的 `HccsFabricMem` 冷启动由 Worker 先完成[启用 FabricMem 的 HIXL 初始化](BufferAllocator详细设计.md#按设备创建独立大块)。
+两类 `Create` 在内部通过[共用插件加载框架](../plugin/详细设计.md#uc3-探测外部内存与创建分配器)选择实现。`PRIVATE_MEMORY`、`SHARED_MEMORY` 和本地存储可单独创建。SDK 的私有通信池与 Worker 的共享池分别按[主机内存布局](BufferAllocator详细设计.md#主机内存布局)设置分配区间和 NUMA 策略。当前 DataSystem 的 `HccsFabricMem` 冷启动由 Worker 先完成[启用 FabricMem 的 HIXL 初始化](BufferAllocator详细设计.md#按设备创建独立大块)。
 
 | 设计文档 | 重点内容 |
 | --- | --- |

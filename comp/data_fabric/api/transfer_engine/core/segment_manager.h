@@ -58,14 +58,15 @@ public:
      * @brief Prepare and publish all blocks in one allocator snapshot.
      * @param[in] desc Complete allocator snapshot retained by the caller.
      * @param[in] mode Maximum peer access for this batch.
-     * @return OK after atomic publication or the original error after rollback or isolation.
+     * @return K_OK after publication, the original error after rollback, or K_ROLLBACK_INCOMPLETE
+     *         to retain the original batch and resume cleanup through UnregisterMemory.
      */
     Status RegisterMemory(const MemoryDesc &desc, Permission mode);
 
     /**
      * @brief Drain and remove the original allocator registration without freeing its memory.
      * @param[in] desc Original batch or its unchanged equivalent.
-     * @return OK after revocation, K_NOT_READY while draining, or a validation error.
+     * @return K_OK after revocation or rollback, K_NOT_READY while draining, or a validation error.
      */
     Status UnregisterMemory(const MemoryDesc &desc);
 
@@ -73,7 +74,8 @@ public:
      * @brief Probe and register external memory ranges as a single batch.
      * @param[in] ranges External address and byte count pairs in one batch.
      * @param[in] mode Peer access limit for all ranges.
-     * @return OK after every range is published, or the registration error.
+     * @return K_OK after publication, the original error after rollback, or K_ROLLBACK_INCOMPLETE
+     *         to retain all ranges and resume cleanup through UnregisterMemory.
      */
     Status RegisterMemory(const std::vector<std::pair<void *, size_t>> &ranges,
                           Permission mode);
@@ -81,7 +83,7 @@ public:
     /**
      * @brief Drain and remove the complete external range registration.
      * @param[in] ranges All original ranges of the same registration.
-     * @return OK when drained, K_NOT_READY while busy, or a validation error.
+     * @return K_OK after revocation or rollback, K_NOT_READY while busy, or a validation error.
      */
     Status UnregisterMemory(const std::vector<std::pair<void *, size_t>> &ranges);
 

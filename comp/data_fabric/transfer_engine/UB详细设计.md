@@ -493,7 +493,7 @@ SDK 和 Worker 适配层传递现有 UB 配置的有效值。UB Transport 保留
 
 | 路径 | 适配要求 |
 | --- | --- |
-| 内存登记 | `urma_register_whole_arena` 默认 `true`，在池初始化时登记整块内存，复用登记和 NUMA 区间信息。显式按对象登记时保留原区间粒度，由宿主在提交前完成登记。两种方式都复用有效句柄 |
+| 内存登记 | `urma_register_whole_arena` 默认 `true`，在池初始化时登记整块内存，复用登记和 NUMA 区间信息。SDK 的[四分区通信池](../allocator/BufferAllocator详细设计.md#主机内存布局)交付一条连续范围描述。显式按对象登记时由宿主在提交前按原区间登记，禁止与同一范围的整块登记叠加。两种方式都复用有效句柄 |
 | 设备与 NUMA 亲和性 | 保留设备筛选、端口健康状态及 `ResolveNumaPostConfig`。启用亲和性时，`ub_numa_rr_type` 默认 1，按逻辑写选择源芯片。`ub_numa_src_chip_policy` 默认 1，在轮转基础上利用内存亲和性。保留按投递选择、在途 WR 计数和聚合写按源数据字节数选择主芯片的逻辑 |
 | 连接与发送通道 | 保留连接复用、按对端限制在途数量、发送 Jetty 池预创建和补充、故障隔离与恢复探测。`urma_send_jetty_lane_pool_size` 默认 200，`urma_send_lane_count_per_peer` 默认 8，有效上限取二者较小值。DataSystem 进程的池预算不能按客户端、对象或请求重复分配 |
 | 普通读写 | 普通读按设备最大读长度分片。`UrmaWriteImpl` 对超过 4 MiB 的写至少规划两片，同时遵守设备最大写长度，按实际片数均衡切分。一次逻辑写的多条 WR 复用发送通道 |

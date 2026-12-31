@@ -224,8 +224,15 @@ sequenceDiagram
         S-->>TE: K_OK
     else 检查或注册失败
         S->>T: 逆序撤销本轮新增注册
-        S->>L: 清除占位，未排空则转 ISOLATED
-        S-->>TE: 原始错误和受影响范围
+        alt 已回滚
+            S->>L: 撤销本批占位
+            S-->>TE: 原始错误和受影响范围
+        else 回滚未完成
+            S->>L: ISOLATED 保留批次和清理进度
+            S-->>TE: K_ROLLBACK_INCOMPLETE
+            TE->>S: 宿主以完整原输入调用 UnregisterMemory
+            S-->>TE: K_NOT_READY 或 K_OK
+        end
     end
 ```
 
@@ -248,13 +255,15 @@ sequenceDiagram
 **登记期间只准备本地资源。** 两端分别登记自己的内存。TE 复用已知信息，按需取得缺失属性并汇总各后端的注册结果。登记不建立对端连接。
 
 1. **校验并占位。** TE 将 `MemoryDesc.blocks` 或外部地址列表转为半开区间，保留原输入下标。访问模式无效、空批次、空地址、零长度或地址溢出时整批返回 `K_INVALID`。按基址排序并检查批内冲突。随后在同一临界区内核对本地段的已有登记及占位，通过后为整批范围占位。完全重复、包含、部分重叠均拒绝，相邻块可独立登记。不同段可使用相同数值地址。同一段内，即使设备不同，只要请求不能唯一定位也要拒绝。占位立即约束本地查找，尚不向对端发布。
-2. **确定内存属性。** 对受管内存直接采用分配器记录的 `kind`、`deviceId` 和 `shm`。外部地址及缺少的必要属性由 `Platform` 按能力探测。主机内存的 NUMA 提示按需获取。探测结果须覆盖整块，不能仅由首地址推断全段。TE 不反查分配器，不为复核同一事实再次探测或逐页扫描。各后端共享已有结果。探测和后端调用均在段表锁外执行。
+2. **确定内存属性。** 对受管内存直接采用分配器记录的 `kind`、`deviceId` 和 `shm`。外部地址及缺少的必要属性由 `Platform` 按能力探测。主机内存的 NUMA 提示按需获取。宿主选择布局，分配器在建池时执行放置。一个登记大块可以覆盖多个 NUMA 区间，不能由 arena 数或配置推断实际分布。探测结果须覆盖整块，不能仅由首地址推断全段。TE 不反查分配器，不为复核同一事实再次探测或逐页扫描。各后端共享已有结果。探测和后端调用均在段表锁外执行。
 3. **注册本地范围。** TE 为每块建立稳定的 `BufferDesc`，向适用的后端调用 `RegisterBuffer(buffer, mode, attrs)`。`mode` 沿用 `RegisterMemory` 指定的对端权限上限。各 Transport 在注册时确认自身所需的分配来源、设备上下文和原生访问条件，按需取得或复用句柄。后端私有信息由本实例保存。
 4. **汇总结果。** TE 按块收集[注册状态](Transport详细设计.md#内存和文件注册)，仅将就绪的能力加入候选。`K_NOT_READY` 表示后端正在准备，`K_TRY_AGAIN` 表示尚未接管。TE 按注册契约继续推进。并发传输命中准备中的范围时[直接拒绝该项](#发起方缓冲的登记要求)。
 
-**整批发布或回滚。** 每块至少要有一个本地后端就绪。没有可用后端且只有明确不支持的结果时，登记返回 `K_NOT_SUPPORTED`。可选后端明确返回 `K_NOT_SUPPORTED` 时只排除该路径。实际探测或注册出错时，即使其他后端已就绪，TE 仍返回原错误，标明范围和失败后端或探测器。参数或授权错误不得通过换路绕过。`Config::transports` 决定启动名单，`Available()` 只表示实例可用。
+**整批发布或回滚。** 每块至少要有一个本地后端就绪。没有可用后端且只有明确不支持的结果时，登记返回 `K_NOT_SUPPORTED`。可选后端明确返回 `K_NOT_SUPPORTED` 时只排除该路径。实际探测或注册出错时，即使其他后端已就绪，TE 仍停止发布，记录范围和失败后端或探测器。参数或授权错误不得通过换路绕过。`Config::transports` 决定启动名单，`Available()` 只表示实例可用。
 
-整批成功后，TE 一次发布就绪快照。失败时停止新增工作，排空并撤销本批新增的登记和引用，保留其他批次。确认回滚完成后才撤销占位。无法安全清理的范围保持隔离，并向宿主报告。宿主继续持有底层内存。
+整批成功后，TE 一次发布就绪快照。失败时停止新增工作，排空并撤销本批新增的登记和引用，保留其他批次。确认回滚完成后才撤销占位并返回原错误。
+
+**回滚未完成。** 对 `MemoryDesc` 和外部范围列表采用相同规则。若本批仍有未排空的登记，`RegisterMemory` 返回 `K_ROLLBACK_INCOMPLETE`，消息含原始错误码、输入下标、后端及清理原因。`LocalRegistration` 保留完整输入身份、占位和各后端进度，不发布资源。宿主保留 TE、完整输入和底层内存，以原参数调用 `UnregisterMemory` 继续清理。`K_NOT_READY` 时只重试未完成的清理，`K_OK` 才解除本批保活。无法确认安全时继续隔离并报告。普通登记失败或重复登记不授权注销旧批次。
 
 例如，普通 DDR 在 TCP 上就绪，RDMA 明确不支持该范围，仍可发布 TCP 能力。若 RDMA 原生注册发生设备错误，整批失败。对于 [`HccsFabricMem`](HIXL详细设计.md#hccsfabricmem-的分块与引擎绑定)，HIXL 按该模式完成所有规定的绑定。16 块中只要有一块缺失所需绑定，其他后端的成功也不能使 Worker 就绪。
 
@@ -542,14 +551,15 @@ public:
      * @brief Prepare and publish all blocks in one allocator snapshot.
      * @param[in] desc Complete allocator snapshot retained by the caller.
      * @param[in] mode Maximum peer access for this batch.
-     * @return OK after atomic publication or the original error after rollback or isolation.
+     * @return K_OK after publication, the original error after rollback, or K_ROLLBACK_INCOMPLETE
+     *         to retain the original batch and resume cleanup through UnregisterMemory.
      */
     Status RegisterMemory(const MemoryDesc &desc, Permission mode);
 
     /**
      * @brief Drain and remove the original allocator registration without freeing its memory.
      * @param[in] desc Original batch or its unchanged equivalent.
-     * @return OK after revocation, K_NOT_READY while draining, or a validation error.
+     * @return K_OK after revocation or rollback, K_NOT_READY while draining, or a validation error.
      */
     Status UnregisterMemory(const MemoryDesc &desc);
 
@@ -557,7 +567,8 @@ public:
      * @brief Probe and register external memory ranges as a single batch.
      * @param[in] ranges External address and byte count pairs in one batch.
      * @param[in] mode Peer access limit for all ranges.
-     * @return OK after every range is published, or the registration error.
+     * @return K_OK after publication, the original error after rollback, or K_ROLLBACK_INCOMPLETE
+     *         to retain all ranges and resume cleanup through UnregisterMemory.
      */
     Status RegisterMemory(const std::vector<std::pair<void *, size_t>> &ranges,
                           Permission mode);
@@ -565,7 +576,7 @@ public:
     /**
      * @brief Drain and remove the complete external range registration.
      * @param[in] ranges All original ranges of the same registration.
-     * @return OK when drained, K_NOT_READY while busy, or a validation error.
+     * @return K_OK after revocation or rollback, K_NOT_READY while busy, or a validation error.
      */
     Status UnregisterMemory(const std::vector<std::pair<void *, size_t>> &ranges);
 
@@ -773,7 +784,7 @@ Status StartWrite(TransferEngine &te, void *src, SegmentID segment,
 
 | 测试 | 对应用例与目标 | 环境与操作 | 故障注入或并发顺序 | 断言 |
 | --- | --- | --- | --- | --- |
-| IT1 | UC1，目标 1 | 同一进程先后登记两批大块 | 在第二批第 4 块注入原生登记失败 | 新批不发布，旧批可用，无法确认清理时保留原池 |
+| IT1 | UC1，目标 1 | 同一进程先后登记两批大块 | 在第二批第 4 块注入原生登记失败 | 新批不发布，旧批可用，无法确认清理时返回 `K_ROLLBACK_INCOMPLETE`。原池有效，按完整输入继续清理，重试不重复撤销已完成部分 |
 | IT2 | UC2，目标 1、3 | 打开包含多个登记的段，分别访问内存和模拟存储 | 先读再写，交换允许的方向 | 各受限范围只允许获准方向，打开时不建数据连接 |
 | IT3 | UC3，目标 5 | 提供方增加大块，访问方继续使用已打开段 | 并发未命中后重建提供方，保留相同控制地址及数据地址 | 同轮查询合并，沿用原句柄、更新实例与授权，不沿用旧凭据 |
 | IT4 | UC4，目标 1、5 | 访问方持有段引用，提供方保留原登记 | 有一项在途时分别触发最后关闭和注销 | 两者均可返回忙。前者保留打开状态，后者拒绝新访问 |

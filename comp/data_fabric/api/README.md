@@ -53,6 +53,7 @@
 | TransferExecutor | [transfer_executor.h](transfer_engine/core/transfer_executor.h)、[route.h](transfer_engine/core/route.h) | 受理、选路、进度推进与取消 |
 | Platform | [platform.h](transfer_engine/platform/platform.h) | `PlatformFactory` 无参创建探测器，补全属性并生成 NUMA 提示 |
 | Allocator 工厂 | [factory.h](allocator/factory.h) | 两类工厂按容量与 JSON 初始化插件，成功后交付独立实例。应用头文件不依赖插件框架 |
+| 内存池实现 | [pool.h](allocator/buffer/pool.h)、[allocators.h](allocator/buffer/allocators.h) | 原生大块、分配区间与五个分配器插件。`DEVICE` 在创建阶段选择 Ascend 或 CUDA |
 | Transport | [transport.h](transfer_engine/transport/transport.h) | 描述、工厂、批次访问器、异步提交、状态交付和排空。各参数的生命周期和并发规则见[扩展契约](../transfer_engine/Transport详细设计.md#54-transport-接口契约) |
 | 内存后端 | [UB](transfer_engine/transport/ub/ub_transport.h)、[HIXL](transfer_engine/transport/hixl/hixl_transport.h)、[SHM](transfer_engine/transport/shm/shm_transport.h)、[TCP](transfer_engine/transport/tcp/tcp_transport.h) | 各自实现同一 Transport 接口，驱动与协议依赖留在各插件内 |
 | Plugin | [plugin_loader.h](plugin/plugin_loader.h)、[plugin_export.h](plugin/plugin_export.h) | 发现记录、入口布局、导出宏、枚举、加载和创建模板。导出规则见[插件详细设计](../plugin/详细设计.md#开发者扩展接口) |
@@ -84,10 +85,15 @@
             "-DDS_TEST_$kind" '-DDS_PLUGIN_BUILD_ID="contract-test"' tests/ut/plugin/plugin_api_test.cpp
     done
 
+    for kind in PRIVATE SHM FABRIC ASCEND CUDA; do
+        c++ -std=c++17 -Iinclude -I"$private_include" -I"$DS_ROOT/include" -fsyntax-only \
+            "-DDS_TEST_$kind" '-DDS_PLUGIN_BUILD_ID="contract-test"' tests/ut/allocator/buffer_allocator_api_test.cpp
+    done
+
     python3 -m pytest tests/python/transfer_engine/test_v2_api.py::test_v2_exports
 )
 ```
 
-[插件接口检查](tests/ut/plugin/plugin_api_test.cpp)用四个编译单元分别校验工厂、导出宏、记录偏移和创建签名。测试用的构建标识只用于编译检查。实际构建与加载验收见[同包二进制与失败验收](../plugin/详细设计.md#同包二进制与失败验收)。
+[内存池接口检查](tests/ut/allocator/buffer_allocator_api_test.cpp)分别编译五个真实声明的导出入口，核对公开接口和各插件的初始化签名。[插件接口检查](tests/ut/plugin/plugin_api_test.cpp)用四个编译单元分别校验工厂、导出宏、记录偏移和创建签名。测试用的构建标识只用于编译检查。实际构建与加载验收见[同包二进制与失败验收](../plugin/详细设计.md#同包二进制与失败验收)。
 
 [公开接口检查](tests/ut/transfer_engine/public_api_test.cpp)覆盖两个包含顺序和关键重载。[模块检查](tests/ut/transfer_engine/module_api_test.cpp)核对四个后端能否完整覆盖抽象接口。[Python 检查](tests/python/transfer_engine/test_v2_api.py)分别验证导出清单和实际导入顺序。`test_integrated_installation` 只在已安装两套原生扩展的主仓集成任务中运行。链接、导入、实例启停和双端读写还需要实现产物，验收范围见[兼容与诊断测试](../transfer_engine/详细设计.md#兼容与诊断测试)。

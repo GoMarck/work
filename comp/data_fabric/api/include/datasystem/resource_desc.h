@@ -33,11 +33,11 @@ struct MemoryDesc {
         void *addr;       /**< Base address of the native block. */
         size_t size;      /**< Contiguous byte count starting at addr. */
         Kind kind;        /**< Physical memory type. */
-        std::optional<int32_t> deviceId = std::nullopt;  /**< Allocation device, if applicable. */
+        std::optional<int32_t> deviceId = std::nullopt;  /**< Runtime-local allocation device, if known. */
         std::optional<SharedMapping> shm = std::nullopt; /**< Shared mapping, if available. */
     };
 
-    std::vector<Block> blocks;  /**< All initialized native blocks of this allocator. */
+    std::vector<Block> blocks;  /**< One entry per registration range, independent of arena count. */
 };
 
 /** @brief Identify the storage entry using the encoding defined by its allocator. */

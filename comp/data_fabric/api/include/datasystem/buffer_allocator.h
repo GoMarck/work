@@ -17,7 +17,12 @@ namespace datasystem::v2 {
 class BufferAllocator {
 public:
     /** @brief Choose the native source of memory for this allocator. */
-    enum class Type { SHM, FABRIC_MEMORY, DEVICE };
+    enum class Type {
+        PRIVATE_MEMORY, /**< Private host memory, optionally partitioned across NUMA nodes. */
+        SHARED_MEMORY,  /**< One shared host mapping backed by a single memfd. */
+        FABRIC_MEMORY,  /**< Ascend-affine host memory, one block per allocation device. */
+        DEVICE          /**< Device memory on the sole detected accelerator platform. */
+    };
 
     /**
      * @brief Destroy the allocator after all allocations and registrations have been released.
@@ -26,11 +31,14 @@ public:
 
     /**
      * @brief Create and initialize an allocator for local memory.
-     * @param[in] type Implementation used to obtain memory.
+     * @param[in] type Native memory source. DEVICE requires exactly one detected platform.
+     *                 Multiple devices on the same platform are supported.
      * @param[in] capacity Positive total capacity in bytes.
-     * @param[in] extraArgs JSON object string parsed by the selected implementation.
+     * @param[in] extraArgs JSON object string parsed once by the selected implementation.
      * @param[out] out Empty owner receiving the initialized allocator on success.
-     * @return K_OK on success, K_INVALID for invalid configuration, or a setup error.
+     * @return K_OK on success, K_INVALID for invalid configuration or ambiguous devices,
+     *         K_NOT_SUPPORTED if no accelerator is detected for DEVICE, or the setup error.
+     *         On failure an initially empty out remains empty.
      */
     static Status Create(Type type, uint64_t capacity, const std::string &extraArgs,
                          std::unique_ptr<BufferAllocator> &out);
@@ -42,7 +50,7 @@ public:
     virtual MemoryDesc Describe() const = 0;
 
     /**
-     * @brief Allocate one contiguous range from an initialized block.
+     * @brief Allocate one contiguous range within a single arena.
      * @param[in] size Positive number of requested bytes.
      * @return The allocation base, or nullptr for zero size or insufficient contiguous space.
      */
